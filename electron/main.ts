@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, shell, Tray } from 'electron'
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -7,6 +7,7 @@ import { discoverApplications } from './application-discovery'
 
 let mainWindow: BrowserWindow | null = null
 let database: DatabaseService | null = null
+let tray: Tray | null = null
 
 function isValidDashboardRequest(event: Electron.IpcMainInvokeEvent) {
   return event.senderFrame?.url.startsWith(
@@ -46,8 +47,65 @@ function createWindow() {
   })
 }
 
+function updateTray() {
+  if (process.platform !== 'win32') return
+  if (!tray) {
+    const trayIcon = nativeImage.createFromDataURL(
+      'data:image/svg+xml;base64,' + Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#6366f1"/><path d="M9 9h6v6H9zm8 0h6v6h-6zM9 17h6v6H9zm8 0h6v6h-6z" fill="#fff"/></svg>',
+      ).toString('base64'),
+    )
+    if (trayIcon.isEmpty()) return
+    tray = new Tray(trayIcon)
+  }
+  const workspaces = database?.listWorkspaces().slice(0, 8) ?? []
+  const menu = Menu.buildFromTemplate([
+    { label: 'Open WorkSpace Buddy', click: () => {
+      if (!mainWindow) createWindow()
+      mainWindow?.show()
+      mainWindow?.focus()
+    } },
+    { label: 'Quick Launch', click: () => {
+      if (!mainWindow) createWindow()
+      mainWindow?.webContents.send('quick-launch:open')
+      mainWindow?.show()
+      mainWindow?.focus()
+    } },
+    { type: 'separator' },
+    ...workspaces.map((workspace) => ({
+      label: `Launch ${workspace.name}`,
+      click: () => {
+        void mainWindow?.webContents.executeJavaScript(
+          `window.workspaceBuddy?.workspaces.launch(${workspace.id})`,
+        )
+      },
+    })),
+    { type: 'separator' },
+    { label: 'Exit', click: () => app.quit() },
+  ])
+  tray.setContextMenu(menu)
+  tray.setToolTip('WorkSpace Buddy')
+  tray.on('click', () => {
+    if (!mainWindow) createWindow()
+    mainWindow?.show()
+    mainWindow?.focus()
+  })
+}
+
 app.whenReady().then(() => {
   database = new DatabaseService()
+
+  if (process.platform === 'win32') updateTray()
+
+  const savedShortcut = database.getSetting('quick_launch_shortcut') || 'CommandOrControl+Shift+Space'
+  if (savedShortcut && !globalShortcut.isRegistered(savedShortcut)) {
+    globalShortcut.register(savedShortcut, () => {
+      if (!mainWindow) createWindow()
+      mainWindow?.show()
+      mainWindow?.focus()
+      mainWindow?.webContents.send('quick-launch:open')
+    })
+  }
 
   ipcMain.handle('dashboard:get', (event) => {
     if (!isValidDashboardRequest(event)) {
@@ -412,6 +470,93 @@ app.whenReady().then(() => {
     }
   })
 
+  ipcMain.handle('productivity:history', (event) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    return database?.listLaunchHistory() ?? []
+  })
+
+  ipcMain.handle('productivity:clear-history', (event) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    database?.clearLaunchHistory()
+  })
+
+  ipcMain.handle('productivity:set-shortcut', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    const value = payload as { shortcut: string }
+    if (!value.shortcut || value.shortcut.length > 80) throw new Error('Invalid shortcut')
+    globalShortcut.unregisterAll()
+    if (!globalShortcut.register(value.shortcut, () => {
+      if (!mainWindow) createWindow()
+      mainWindow?.show()
+      mainWindow?.focus()
+      mainWindow?.webContents.send('quick-launch:open')
+    })) throw new Error('Shortcut is already registered or unsupported')
+    database?.setSetting('quick_launch_shortcut', value.shortcut)
+    return value.shortcut
+  })
+
+  ipcMain.handle('productivity:get-shortcut', (event) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    return database?.getSetting('quick_launch_shortcut') || 'CommandOrControl+Shift+Space'
+  })
+
+  ipcMain.handle('productivity:set-launch-on-startup', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    const value = payload as { enabled: boolean }
+    if (typeof value.enabled !== 'boolean') throw new Error('Invalid startup request')
+    if (process.platform === 'win32') {
+      app.setLoginItemSettings({
+        openAtLogin: value.enabled,
+        path: process.execPath,
+        args: app.isPackaged ? [] : ['.'],
+      })
+    }
+    database?.setSetting('launch_on_startup', value.enabled ? '1' : '0')
+  })
+
+  ipcMain.handle('productivity:get-launch-on-startup', (event) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (process.platform === 'win32') {
+      return app.getLoginItemSettings().openAtLogin
+    }
+    return database?.getSetting('launch_on_startup') === '1'
+  })
+
+  ipcMain.handle('productivity:templates', (event) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    return database?.listWorkspaceTemplates() ?? []
+  })
+
+  ipcMain.handle('productivity:create-template', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid template input')
+    const value = payload as Parameters<DatabaseService['createTemplate']>[0]
+    return database?.createTemplate(value)
+  })
+
+  ipcMain.handle('productivity:create-from-template', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    const value = payload as { id: number }
+    if (!Number.isInteger(value.id) || value.id < 1) throw new Error('Invalid template ID')
+    return database?.createWorkspaceFromTemplate(value.id)
+  })
+
+  ipcMain.handle('productivity:workspace-notes-get', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    const value = payload as { id: number }
+    if (!Number.isInteger(value.id) || value.id < 1) throw new Error('Invalid workspace ID')
+    return database?.getWorkspaceNotes(value.id) || ''
+  })
+
+  ipcMain.handle('productivity:workspace-notes-set', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    const value = payload as { id: number; notes: string }
+    if (!Number.isInteger(value.id) || value.id < 1 || typeof value.notes !== 'string') {
+      throw new Error('Invalid workspace notes')
+    }
+    return database?.updateWorkspaceNotes(value.id, value.notes)
+  })
+
   createWindow()
 
   app.on('activate', () => {
@@ -428,5 +573,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  globalShortcut.unregisterAll()
+  tray?.destroy()
   database?.close()
 })

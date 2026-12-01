@@ -41,6 +41,45 @@ export interface ElectronApi {
     pickFolder: () => Promise<string | null>
     launch: (id: number) => Promise<{ success: boolean; message: string }>
   }
+  productivity: {
+    history: () => Promise<LaunchHistoryRecord[]>
+    clearHistory: () => Promise<void>
+    getShortcut: () => Promise<string>
+    setShortcut: (shortcut: string) => Promise<string>
+    getLaunchOnStartup: () => Promise<boolean>
+    setLaunchOnStartup: (enabled: boolean) => Promise<void>
+    templates: () => Promise<WorkspaceTemplate[]>
+    createTemplate: (input: WorkspaceTemplateInput) => Promise<WorkspaceTemplate>
+    createFromTemplate: (id: number) => Promise<WorkspaceRecord>
+    getWorkspaceNotes: (id: number) => Promise<string>
+    setWorkspaceNotes: (id: number, notes: string) => Promise<WorkspaceRecord>
+  }
+  onQuickLaunchOpen: (callback: () => void) => () => void
+}
+
+export interface LaunchHistoryRecord {
+  id: number
+  resourceType: 'application' | 'workspace'
+  resourceName: string
+  resourceId: number | null
+  status: 'success' | 'failed'
+  launchedAt: string
+  errorMessage: string | null
+}
+
+export interface WorkspaceTemplateInput {
+  name: string
+  description: string
+  category: string
+  color: string
+  payload: string
+}
+
+export interface WorkspaceTemplate extends WorkspaceTemplateInput {
+  id: number
+  builtIn: boolean
+  createdAt: string
+  updatedAt: string
 }
 
 export interface SavedResource {
@@ -189,6 +228,24 @@ const api: ElectronApi = {
     pickFile: () => ipcRenderer.invoke('resources:pick-file'),
     pickFolder: () => ipcRenderer.invoke('resources:pick-folder'),
     launch: (id) => ipcRenderer.invoke('resources:launch', { id }),
+  },
+  productivity: {
+    history: () => ipcRenderer.invoke('productivity:history'),
+    clearHistory: () => ipcRenderer.invoke('productivity:clear-history'),
+    getShortcut: () => ipcRenderer.invoke('productivity:get-shortcut'),
+    setShortcut: (shortcut) => ipcRenderer.invoke('productivity:set-shortcut', { shortcut }),
+    getLaunchOnStartup: () => ipcRenderer.invoke('productivity:get-launch-on-startup'),
+    setLaunchOnStartup: (enabled) => ipcRenderer.invoke('productivity:set-launch-on-startup', { enabled }),
+    templates: () => ipcRenderer.invoke('productivity:templates'),
+    createTemplate: (input) => ipcRenderer.invoke('productivity:create-template', input),
+    createFromTemplate: (id) => ipcRenderer.invoke('productivity:create-from-template', { id }),
+    getWorkspaceNotes: (id) => ipcRenderer.invoke('productivity:workspace-notes-get', { id }),
+    setWorkspaceNotes: (id, notes) => ipcRenderer.invoke('productivity:workspace-notes-set', { id, notes }),
+  },
+  onQuickLaunchOpen: (callback) => {
+    const listener = () => callback()
+    ipcRenderer.on('quick-launch:open', listener)
+    return () => ipcRenderer.removeListener('quick-launch:open', listener)
   },
 }
 

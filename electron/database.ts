@@ -115,6 +115,28 @@ export interface SavedResourceInput {
   browser?: string | null
 }
 
+export interface LaunchHistoryRecord {
+  id: number
+  resourceType: 'application' | 'workspace'
+  resourceId: number | null
+  resourceName: string
+  status: 'success' | 'failed'
+  launchedAt: string
+  errorMessage: string | null
+}
+
+export interface WorkspaceTemplate {
+  id: number
+  name: string
+  description: string
+  category: string
+  color: string
+  builtIn: boolean
+  payload: string
+  createdAt: string
+  updatedAt: string
+}
+
 export class DatabaseService {
   private db: Database.Database
 
@@ -208,6 +230,23 @@ export class DatabaseService {
         error_message TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS workspace_templates (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT 'General',
+        color TEXT NOT NULL DEFAULT '#6366f1',
+        built_in INTEGER NOT NULL DEFAULT 0,
+        payload TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS user_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+
       CREATE INDEX IF NOT EXISTS idx_launch_history_launched_at
         ON launch_history(launched_at);
       CREATE INDEX IF NOT EXISTS idx_applications_name
@@ -254,6 +293,8 @@ export class DatabaseService {
     for (const [column, sql] of Object.entries(resourceMigrations)) {
       if (!existingResourceColumns.has(column)) this.db.exec(sql)
     }
+
+    this.seedBuiltInTemplates()
   }
 
   getDashboard(): DashboardData {
@@ -531,6 +572,125 @@ export class DatabaseService {
   removeResource(id: number) {
     const result = this.db.prepare('DELETE FROM resources WHERE id = ?').run(id)
     if (result.changes === 0) throw new Error('Resource not found')
+  }
+
+  listLaunchHistory(limit = 100): LaunchHistoryRecord[] {
+    const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 500)
+    const rows = this.db.prepare(`
+      SELECT lh.id, lh.resource_type AS resourceType, lh.resource_id AS resourceId,
+        CASE
+          WHEN lh.resource_type = 'application' THEN COALESCE(a.name, 'Removed application')
+          WHEN lh.resource_type = 'workspace' THEN COALESCE(w.name, 'Removed workspace')
+          ELSE 'Resource'
+        END AS resourceName,
+        lh.status, lh.launched_at AS launchedAt, lh.error_message AS errorMessage
+      FROM launch_history lh
+      LEFT JOIN applications a ON lh.resource_type = 'application' AND a.id = lh.resource_id
+      LEFT JOIN workspaces w ON lh.resource_type = 'workspace' AND w.id = lh.resource_id
+      ORDER BY lh.launched_at DESC
+      LIMIT ?
+    `).all(safeLimit) as LaunchHistoryRecord[]
+    return rows
+  }
+
+  clearLaunchHistory() {
+    this.db.prepare('DELETE FROM launch_history').run()
+  }
+
+  getSetting(key: string): string | null {
+    const row = this.db.prepare('SELECT value FROM user_settings WHERE key = ?').get(key) as { value: string } | undefined
+    return row?.value ?? null
+  }
+
+  setSetting(key: string, value: string) {
+    if (!key.trim()) throw new Error('Setting key is required')
+    this.db.prepare(`
+      INSERT INTO user_settings (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(key.trim(), value)
+  }
+
+  updateWorkspaceNotes(id: number, notes: string): WorkspaceRecord {
+    this.setSetting(`workspace_notes_${id}`, notes)
+    const workspace = this.getWorkspace(id)
+    if (!workspace) throw new Error('Workspace not found')
+    return workspace
+  }
+
+  getWorkspaceNotes(id: number): string {
+    return this.getSetting(`workspace_notes_${id}`) || ''
+  }
+
+  listWorkspaceTemplates(): WorkspaceTemplate[] {
+    const rows = this.db.prepare(`
+      SELECT id, name, description, category, color,
+        built_in AS builtIn, payload, created_at AS createdAt, updated_at AS updatedAt
+      FROM workspace_templates
+      ORDER BY built_in DESC, name COLLATE NOCASE ASC
+    `).all() as Array<Omit<WorkspaceTemplate, 'builtIn'> & { builtIn: number }>
+    return rows.map((row) => ({ ...row, builtIn: Boolean(row.builtIn) }))
+  }
+
+  createTemplate(input: Omit<WorkspaceTemplate, 'id' | 'builtIn' | 'createdAt' | 'updatedAt'>): WorkspaceTemplate {
+    if (!input.name.trim()) throw new Error('Template name is required')
+    const now = new Date().toISOString()
+    const result = this.db.prepare(`
+      INSERT INTO workspace_templates (
+        name, description, category, color, built_in, payload, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 0, ?, ?, ?)
+    `).run(
+      input.name.trim(),
+      input.description.trim(),
+      input.category.trim(),
+      input.color.trim(),
+      input.payload,
+      now,
+      now,
+    )
+    return this.listWorkspaceTemplates().find((template) => template.id === Number(result.lastInsertRowid))!
+  }
+
+  createWorkspaceFromTemplate(templateId: number): WorkspaceRecord {
+    const template = this.listWorkspaceTemplates().find((item) => item.id === templateId)
+    if (!template) throw new Error('Template not found')
+    let payload: Partial<WorkspaceInput>
+    try {
+      payload = JSON.parse(template.payload) as Partial<WorkspaceInput>
+    } catch {
+      payload = {}
+    }
+    const workspace = this.upsertWorkspace({
+      name: payload.name || template.name,
+      description: payload.description || template.description,
+      category: payload.category || template.category,
+      color: payload.color || template.color,
+      tags: payload.tags || '',
+      favorite: false,
+      launchMode: payload.launchMode || 'sequential',
+      launchDelayMs: payload.launchDelayMs || 500,
+    })
+    return workspace
+  }
+
+  private seedBuiltInTemplates() {
+    const templates: Array<Omit<WorkspaceTemplate, 'id' | 'builtIn' | 'createdAt' | 'updatedAt'>> = [
+      { name: 'Software Development', description: 'Code editors, browser, terminals, and project tools.', category: 'Development', color: '#6366f1', payload: JSON.stringify({ name: 'Software Development', launchMode: 'sequential', launchDelayMs: 500 }) },
+      { name: 'Remote Work', description: 'Communication and office productivity workspace.', category: 'Work', color: '#3b82f6', payload: JSON.stringify({ name: 'Remote Work', launchMode: 'sequential', launchDelayMs: 500 }) },
+      { name: 'Graphic Design', description: 'Creative applications and project folders.', category: 'Creative', color: '#ec4899', payload: JSON.stringify({ name: 'Graphic Design', launchMode: 'sequential', launchDelayMs: 500 }) },
+      { name: 'Video Editing', description: 'Editor, preview tools, audio, and project resources.', category: 'Creative', color: '#f97316', payload: JSON.stringify({ name: 'Video Editing', launchMode: 'sequential', launchDelayMs: 500 }) },
+      { name: 'Gaming', description: 'Launchers, communication, and gaming tools.', category: 'Personal', color: '#22c55e', payload: JSON.stringify({ name: 'Gaming', launchMode: 'parallel', launchDelayMs: 300 }) },
+      { name: 'Research', description: 'Browser, notes, documents, and references.', category: 'Education', color: '#8b5cf6', payload: JSON.stringify({ name: 'Research', launchMode: 'sequential', launchDelayMs: 500 }) },
+      { name: 'General Productivity', description: 'Your everyday applications and resources.', category: 'General', color: '#14b8a6', payload: JSON.stringify({ name: 'General Productivity', launchMode: 'sequential', launchDelayMs: 500 }) },
+    ]
+    const insert = this.db.prepare(`
+      INSERT OR IGNORE INTO workspace_templates (
+        name, description, category, color, built_in, payload, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 1, ?, ?, ?)
+    `)
+    const now = new Date().toISOString()
+    for (const template of templates) {
+      insert.run(template.name, template.description, template.category, template.color, template.payload, now, now)
+    }
   }
 
   listWorkspaces(): WorkspaceRecord[] {

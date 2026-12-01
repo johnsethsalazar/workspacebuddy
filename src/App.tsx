@@ -24,6 +24,8 @@ import {
   X,
   FileText,
   Link2,
+  Command,
+  History,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -47,6 +49,7 @@ const navigation: Array<{ label: string; icon: LucideIcon; active?: boolean }> =
 ]
 
 const secondaryNavigation: Array<{ label: string; icon: LucideIcon }> = [
+  { label: 'Templates', icon: Sparkles },
   { label: 'Scheduled Launches', icon: Clock3 },
   { label: 'Automation', icon: Zap },
   { label: 'Settings', icon: Settings },
@@ -341,6 +344,13 @@ export default function App() {
     category: 'Uncategorized',
     tags: '',
   })
+  const [showQuickLaunch, setShowQuickLaunch] = useState(false)
+  const [quickLaunchQuery, setQuickLaunchQuery] = useState('')
+  const [launchHistory, setLaunchHistory] = useState<LaunchHistoryRecord[]>([])
+  const [templates, setTemplates] = useState<WorkspaceTemplate[]>([])
+  const [quickLaunchShortcut, setQuickLaunchShortcut] = useState('CommandOrControl+Shift+Space')
+  const [launchOnStartup, setLaunchOnStartup] = useState(false)
+  const [workspaceNotes, setWorkspaceNotes] = useState('')
   const [workspaceForm, setWorkspaceForm] = useState<WorkspaceInput>({
     name: '',
     description: '',
@@ -369,6 +379,10 @@ export default function App() {
     void window.workspaceBuddy.applications.list().then(setApplications)
     void window.workspaceBuddy.workspaces.list().then(setWorkspaces)
     void window.workspaceBuddy.resources.list().then(setResources)
+    void window.workspaceBuddy.productivity.history().then(setLaunchHistory)
+    void window.workspaceBuddy.productivity.templates().then(setTemplates)
+    void window.workspaceBuddy.productivity.getShortcut().then(setQuickLaunchShortcut)
+    void window.workspaceBuddy.productivity.getLaunchOnStartup().then(setLaunchOnStartup)
   }, [])
 
   useEffect(() => {
@@ -376,6 +390,25 @@ export default function App() {
     const timeout = window.setTimeout(() => setToast(''), 3200)
     return () => window.clearTimeout(timeout)
   }, [toast])
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setShowQuickLaunch(true)
+      }
+      if (event.key === 'Escape') setShowQuickLaunch(false)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [])
+
+  useEffect(() =>
+    window.workspaceBuddy.onQuickLaunchOpen(() => {
+      setQuickLaunchQuery('')
+      setShowQuickLaunch(true)
+    }),
+  [])
 
   async function refreshApplications() {
     setLibraryLoading(true)
@@ -498,6 +531,7 @@ export default function App() {
         arguments: resource.arguments,
         workingDirectory: resource.workingDirectory ?? undefined,
       })))
+      void window.workspaceBuddy.productivity.getWorkspaceNotes(workspace.id).then(setWorkspaceNotes)
     } else {
       setEditingWorkspace(null)
       setWorkspaceForm({
@@ -510,6 +544,7 @@ export default function App() {
         launchDelayMs: 500,
       })
       setWorkspaceResources([])
+      setWorkspaceNotes('')
     }
     setShowWorkspaceDialog(true)
   }
@@ -526,6 +561,7 @@ export default function App() {
         saved.id,
         workspaceResources.map((resource, index) => ({ ...resource, position: index })),
       )
+      await window.workspaceBuddy.productivity.setWorkspaceNotes(saved.id, workspaceNotes)
       setWorkspaces((current) => {
         const remaining = current.filter((workspace) => workspace.id !== saved.id)
         return [saved, ...remaining].sort((a, b) => a.name.localeCompare(b.name))
@@ -687,12 +723,71 @@ export default function App() {
     setDashboard(await window.workspaceBuddy.getDashboard())
   }
 
+  async function refreshProductivity() {
+    setLaunchHistory(await window.workspaceBuddy.productivity.history())
+    setTemplates(await window.workspaceBuddy.productivity.templates())
+  }
+
+  async function clearHistory() {
+    await window.workspaceBuddy.productivity.clearHistory()
+    setLaunchHistory([])
+    setToast('Recent activity cleared')
+  }
+
+  async function createFromTemplate(template: WorkspaceTemplate) {
+    const workspace = await window.workspaceBuddy.productivity.createFromTemplate(template.id)
+    setWorkspaces((current) => [workspace, ...current])
+    setDashboard(await window.workspaceBuddy.getDashboard())
+    setToast(`${template.name} workspace created`)
+  }
+
+  async function setStartupEnabled(enabled: boolean) {
+    await window.workspaceBuddy.productivity.setLaunchOnStartup(enabled)
+    setLaunchOnStartup(enabled)
+  }
+
+  async function updateGlobalShortcut(shortcut: string) {
+    try {
+      const saved = await window.workspaceBuddy.productivity.setShortcut(shortcut)
+      setQuickLaunchShortcut(saved)
+      setToast('Global shortcut updated')
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : 'Unable to register shortcut')
+    }
+  }
+
   const filteredApplications = applications.filter((application) => {
     const query = search.toLowerCase()
     return `${application.name} ${application.publisher ?? ''} ${application.category} ${application.tags}`
       .toLowerCase()
       .includes(query)
   })
+
+  const quickLaunchItems = [
+    ...workspaces.map((workspace) => ({
+      id: `workspace-${workspace.id}`,
+      name: workspace.name,
+      detail: 'Workspace',
+      kind: 'workspace' as const,
+      targetId: workspace.id,
+    })),
+    ...applications.map((application) => ({
+      id: `application-${application.id}`,
+      name: application.name,
+      detail: application.category,
+      kind: 'application' as const,
+      targetId: application.id,
+    })),
+    ...resources.map((resource) => ({
+      id: `resource-${resource.id}`,
+      name: resource.name,
+      detail: resource.kind,
+      kind: 'resource' as const,
+      targetId: resource.id,
+    })),
+  ].filter((item) =>
+    `${item.name} ${item.detail}`.toLowerCase().includes(quickLaunchQuery.toLowerCase()),
+  ).slice(0, 8)
 
   return (
     <div className="app-shell">
@@ -787,6 +882,98 @@ export default function App() {
               onRemove={removeResource}
               onLaunch={launchResource}
             />
+          ) : activePage === 'Recent Activity' ? (
+            <section>
+              <div className="welcome">
+                <div>
+                  <p className="eyebrow">Launch history</p>
+                  <h1>Recent Activity</h1>
+                </div>
+                <button className="secondary-button" type="button" onClick={clearHistory}>
+                  <Trash2 size={15} />
+                  Clear history
+                </button>
+              </div>
+              {launchHistory.length === 0 ? (
+                <div className="empty-state library-empty">
+                  <div className="empty-icon"><History size={24} /></div>
+                  <h3>No recent activity</h3>
+                  <p>Applications and workspaces launched from the app will appear here.</p>
+                </div>
+              ) : (
+                <div className="history-list">
+                  {launchHistory.map((entry) => (
+                    <article className="history-row" key={entry.id}>
+                      <div className={`history-status ${entry.status}`} />
+                      <div className="history-info">
+                        <strong>{entry.resourceName}</strong>
+                        <span>{entry.resourceType} · {entry.status}</span>
+                        {entry.errorMessage && <p>{entry.errorMessage}</p>}
+                      </div>
+                      <time>{new Date(entry.launchedAt).toLocaleString()}</time>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : activePage === 'Templates' ? (
+            <section>
+              <div className="welcome">
+                <div>
+                  <p className="eyebrow">Workspace starters</p>
+                  <h1>Templates</h1>
+                </div>
+              </div>
+              <div className="template-grid">
+                {templates.map((template) => (
+                  <article className="template-card" key={template.id}>
+                    <div className="template-preview" style={{ background: `linear-gradient(135deg, ${template.color}55, #202430)` }}>
+                      <Sparkles size={20} />
+                    </div>
+                    <h3>{template.name}</h3>
+                    <p>{template.description}</p>
+                    <span>{template.category}</span>
+                    <button className="secondary-button" type="button" onClick={() => createFromTemplate(template)}>
+                      <Plus size={15} />
+                      Use template
+                    </button>
+                  </article>
+                ))}
+              </div>
+            </section>
+          ) : activePage === 'Settings' ? (
+            <section>
+              <div className="welcome">
+                <div>
+                  <p className="eyebrow">Application preferences</p>
+                  <h1>Settings</h1>
+                </div>
+              </div>
+              <div className="settings-grid">
+                <article className="settings-card">
+                  <div>
+                    <h3>Launch on Windows startup</h3>
+                    <p>Register WorkSpace Buddy with Windows login items.</p>
+                  </div>
+                  <label className="toggle">
+                    <input type="checkbox" checked={launchOnStartup} onChange={(event) => void setStartupEnabled(event.target.checked)} />
+                    <span />
+                  </label>
+                </article>
+                <article className="settings-card">
+                  <div>
+                    <h3>Quick Launch global shortcut</h3>
+                    <p>Example: CommandOrControl+Shift+Space</p>
+                  </div>
+                  <input
+                    className="shortcut-input"
+                    value={quickLaunchShortcut}
+                    onChange={(event) => setQuickLaunchShortcut(event.target.value)}
+                    onBlur={() => void updateGlobalShortcut(quickLaunchShortcut)}
+                  />
+                </article>
+              </div>
+            </section>
           ) : (
           <>
           <section className="welcome">
@@ -854,6 +1041,54 @@ export default function App() {
           )}
         </div>
       </main>
+      {showQuickLaunch && (
+        <div className="dialog-backdrop quick-launch-backdrop" role="presentation">
+          <section className="quick-launch" role="dialog" aria-modal="true" aria-label="Quick Launch">
+            <label className="quick-launch-search">
+              <Command size={17} />
+              <input
+                autoFocus
+                value={quickLaunchQuery}
+                onChange={(event) => setQuickLaunchQuery(event.target.value)}
+                placeholder="Search workspaces, applications, resources..."
+              />
+              <kbd>Esc</kbd>
+            </label>
+            <div className="quick-launch-results">
+              {quickLaunchItems.length === 0 ? (
+                <div className="quick-launch-empty">No matching items</div>
+              ) : quickLaunchItems.map((item) => (
+                <button
+                  className="quick-launch-result"
+                  type="button"
+                  key={item.id}
+                  onClick={async () => {
+                    if (item.kind === 'workspace') {
+                      await launchWorkspace(workspaces.find((workspace) => workspace.id === item.targetId)!)
+                    } else if (item.kind === 'application') {
+                      await launchApplication(applications.find((application) => application.id === item.targetId)!)
+                    } else {
+                      await launchResource(resources.find((resource) => resource.id === item.targetId)!)
+                    }
+                    setShowQuickLaunch(false)
+                    setQuickLaunchQuery('')
+                    await refreshProductivity()
+                  }}
+                >
+                  <div className="quick-launch-icon">
+                    {item.kind === 'workspace' ? <Boxes size={16} /> : item.kind === 'application' ? <AppWindow size={16} /> : <FolderClosed size={16} />}
+                  </div>
+                  <div>
+                    <strong>{item.name}</strong>
+                    <span>{item.detail}</span>
+                  </div>
+                  <ExternalLink size={14} />
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
       {showAddDialog && (
         <div className="dialog-backdrop" role="presentation">
           <section className="dialog" role="dialog" aria-modal="true" aria-label={editingApplication ? 'Edit application' : 'Add application'}>
@@ -963,6 +1198,10 @@ export default function App() {
                 <label className="field">
                   <span>Delay after each launch (ms)</span>
                   <input type="number" min="0" step="100" value={workspaceForm.launchDelayMs ?? 500} onChange={(event) => setWorkspaceForm({ ...workspaceForm, launchDelayMs: Number(event.target.value) })} />
+                </label>
+                <label className="field field-wide">
+                  <span>Workspace notes</span>
+                  <textarea value={workspaceNotes} onChange={(event) => setWorkspaceNotes(event.target.value)} placeholder="Setup steps, reminders, or launch notes..." />
                 </label>
               </div>
               <div className="workspace-resource-editor">

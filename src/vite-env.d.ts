@@ -41,6 +41,45 @@ interface WorkspaceBuddyApi {
     pickFolder: () => Promise<string | null>
     launch: (id: number) => Promise<{ success: boolean; message: string }>
   }
+  productivity: {
+    history: () => Promise<LaunchHistoryRecord[]>
+    clearHistory: () => Promise<void>
+    getShortcut: () => Promise<string>
+    setShortcut: (shortcut: string) => Promise<string>
+    getLaunchOnStartup: () => Promise<boolean>
+    setLaunchOnStartup: (enabled: boolean) => Promise<void>
+    templates: () => Promise<WorkspaceTemplate[]>
+    createTemplate: (input: WorkspaceTemplateInput) => Promise<WorkspaceTemplate>
+    createFromTemplate: (id: number) => Promise<WorkspaceRecord>
+    getWorkspaceNotes: (id: number) => Promise<string>
+    setWorkspaceNotes: (id: number, notes: string) => Promise<WorkspaceRecord>
+  }
+  onQuickLaunchOpen: (callback: () => void) => () => void
+}
+
+interface LaunchHistoryRecord {
+  id: number
+  resourceType: 'application' | 'workspace'
+  resourceName: string
+  resourceId: number | null
+  status: 'success' | 'failed'
+  launchedAt: string
+  errorMessage: string | null
+}
+
+interface WorkspaceTemplateInput {
+  name: string
+  description: string
+  category: string
+  color: string
+  payload: string
+}
+
+interface WorkspaceTemplate extends WorkspaceTemplateInput {
+  id: number
+  builtIn: boolean
+  createdAt: string
+  updatedAt: string
 }
 
 interface SavedResource {
