@@ -2,6 +2,7 @@ import Database from 'better-sqlite3'
 import { app } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
+import { isValidScheduleTime } from './validation'
 
 export interface DashboardData {
   workspaces: Array<{ id: number; name: string; updatedAt: string }>
@@ -797,7 +798,7 @@ export class DatabaseService {
 
   upsertSchedule(input: WorkspaceScheduleInput): WorkspaceSchedule {
     if (!Number.isInteger(input.workspaceId) || input.workspaceId < 1) throw new Error('Invalid workspace')
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(input.time)) throw new Error('Invalid schedule time')
+    if (!isValidScheduleTime(input.time)) throw new Error('Invalid schedule time')
     if (!this.getWorkspace(input.workspaceId)) throw new Error('Workspace not found')
     const days = [...new Set(input.days.filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))]
       .sort((a, b) => a - b)

@@ -419,6 +419,15 @@ export default function App() {
     }),
   [])
 
+  useEffect(() =>
+    window.workspaceBuddy.onWorkspaceLaunchRequest((id) => {
+      void (async () => {
+        const workspace = workspaces.find((item) => item.id === id)
+        if (workspace) await launchWorkspace(workspace)
+      })()
+    }),
+  [workspaces])
+
   async function refreshApplications() {
     setLibraryLoading(true)
     try {

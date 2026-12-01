@@ -55,6 +55,7 @@ interface WorkspaceBuddyApi {
     setWorkspaceNotes: (id: number, notes: string) => Promise<WorkspaceRecord>
   }
   onQuickLaunchOpen: (callback: () => void) => () => void
+  onWorkspaceLaunchRequest: (callback: (id: number) => void) => () => void
   schedules: {
     list: () => Promise<WorkspaceSchedule[]>
     save: (input: WorkspaceScheduleInput) => Promise<WorkspaceSchedule>

@@ -55,6 +55,7 @@ export interface ElectronApi {
     setWorkspaceNotes: (id: number, notes: string) => Promise<WorkspaceRecord>
   }
   onQuickLaunchOpen: (callback: () => void) => () => void
+  onWorkspaceLaunchRequest: (callback: (id: number) => void) => () => void
   schedules: {
     list: () => Promise<WorkspaceSchedule[]>
     save: (input: WorkspaceScheduleInput) => Promise<WorkspaceSchedule>
@@ -301,6 +302,13 @@ const api: ElectronApi = {
     const listener = () => callback()
     ipcRenderer.on('quick-launch:open', listener)
     return () => ipcRenderer.removeListener('quick-launch:open', listener)
+  },
+  onWorkspaceLaunchRequest: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, id: unknown) => {
+      if (typeof id === 'number' && Number.isInteger(id) && id > 0) callback(id)
+    }
+    ipcRenderer.on('workspace-launch:open', listener)
+    return () => ipcRenderer.removeListener('workspace-launch:open', listener)
   },
   schedules: {
     list: () => ipcRenderer.invoke('schedules:list'),

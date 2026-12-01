@@ -4,6 +4,12 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { DatabaseService, WorkspaceResource } from './database'
 import { discoverApplications } from './application-discovery'
+import {
+  isValidApplicationUri,
+  isValidWebsiteUrl,
+  parseLaunchArguments,
+  validateBackupSnapshot,
+} from './validation'
 
 let mainWindow: BrowserWindow | null = null
 let database: DatabaseService | null = null
@@ -76,9 +82,8 @@ function updateTray() {
     ...workspaces.map((workspace) => ({
       label: `Launch ${workspace.name}`,
       click: () => {
-        void mainWindow?.webContents.executeJavaScript(
-          `window.workspaceBuddy?.workspaces.launch(${workspace.id})`,
-        )
+        if (!mainWindow) createWindow()
+        mainWindow?.webContents.send('workspace-launch:open', workspace.id)
       },
     })),
     { type: 'separator' },
@@ -102,11 +107,8 @@ app.whenReady().then(() => {
       database?.markScheduleRun(schedule.id)
       const workspace = database?.getWorkspace(schedule.workspaceId)
       if (!workspace) continue
-      await new Promise<void>((resolve) => {
-        mainWindow?.webContents.executeJavaScript(
-          `window.workspaceBuddy?.workspaces.launch(${workspace.id})`,
-        ).finally(() => resolve())
-      })
+      if (!mainWindow) createWindow()
+      mainWindow?.webContents.send('workspace-launch:open', workspace.id)
     }
   }
   scheduleTimer = setInterval(() => void checkScheduledWorkspaces(), 30_000)
@@ -220,9 +222,7 @@ app.whenReady().then(() => {
         if (/\.ps1$/i.test(application.executablePath)) {
           throw new Error('PowerShell scripts require explicit approval in a later release')
         }
-        const args = application.arguments
-          ? application.arguments.match(/(?:[^\s"]+|"[^"]*")+/g)?.map((arg) => arg.replace(/^"|"$/g, '')) ?? []
-          : []
+        const args = parseLaunchArguments(application.arguments)
         await new Promise<void>((resolve, reject) => {
           const child = spawn(application.executablePath!, args, {
             cwd: application.workingDirectory && fs.existsSync(application.workingDirectory)
@@ -239,7 +239,7 @@ app.whenReady().then(() => {
           })
         })
       } else if (application.uri) {
-        const uriAllowed = /^[a-z][a-z0-9+.-]*:/i.test(application.uri)
+        const uriAllowed = isValidApplicationUri(application.uri)
         if (!uriAllowed) throw new Error('Application URI is invalid')
         await shell.openExternal(application.uri)
       } else {
@@ -321,9 +321,7 @@ app.whenReady().then(() => {
             if (/\.ps1$/i.test(application.executablePath)) {
               throw new Error('PowerShell scripts require explicit approval')
             }
-            const args = application.arguments
-              ? application.arguments.match(/(?:[^\s"]+|"[^"]*")+/g)?.map((arg) => arg.replace(/^"|"$/g, '')) ?? []
-              : []
+            const args = parseLaunchArguments(application.arguments)
             await new Promise<void>((resolve, reject) => {
               const child = spawn(application.executablePath!, args, {
                 cwd: application.workingDirectory && fs.existsSync(application.workingDirectory)
@@ -341,7 +339,7 @@ app.whenReady().then(() => {
             })
             database?.recordLaunch(application.id, 'success')
           } else if (application.uri) {
-            if (!/^[a-z][a-z0-9+.-]*:/i.test(application.uri)) {
+            if (!isValidApplicationUri(application.uri)) {
               throw new Error('Application URI is invalid')
             }
             await shell.openExternal(application.uri)
@@ -350,7 +348,7 @@ app.whenReady().then(() => {
             throw new Error('Application has no launch target')
           }
         } else if (resource.kind === 'website') {
-          if (!resource.pathOrUrl || !/^https?:\/\//i.test(resource.pathOrUrl)) {
+          if (!resource.pathOrUrl || !isValidWebsiteUrl(resource.pathOrUrl)) {
             throw new Error('Website URL is invalid')
           }
           await shell.openExternal(resource.pathOrUrl)
@@ -464,7 +462,7 @@ app.whenReady().then(() => {
 
     try {
       if (resource.kind === 'website') {
-        if (!/^https?:\/\//i.test(resource.pathOrUrl)) {
+        if (!isValidWebsiteUrl(resource.pathOrUrl)) {
           throw new Error('Website URL must use HTTP or HTTPS')
         }
         await shell.openExternal(resource.pathOrUrl)
@@ -548,7 +546,7 @@ app.whenReady().then(() => {
 
     try {
       const parsed = JSON.parse(fs.readFileSync(result.filePaths[0], 'utf8')) as unknown
-      database?.validateBackupSnapshot(parsed)
+      validateBackupSnapshot(parsed)
       const backup = parsed as {
         workspaces: Array<{ name: string; description?: string; color?: string; category?: string; tags?: string; favorite?: boolean; launchMode?: 'sequential' | 'parallel'; launchDelayMs?: number; resources?: Array<{ applicationId?: number; kind: WorkspaceResource['kind']; name: string; pathOrUrl?: string; groupName?: string; position: number; launchDelayMs?: number; arguments?: string; workingDirectory?: string }> }>
         applications: Array<{ name: string; executablePath?: string | null; uri?: string | null; publisher?: string | null; description?: string; category?: string; tags?: string; arguments?: string; workingDirectory?: string | null; favorite?: boolean; source?: string }>
