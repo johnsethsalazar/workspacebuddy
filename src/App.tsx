@@ -51,6 +51,8 @@ const navigation: Array<{ label: string; icon: LucideIcon; active?: boolean }> =
 const secondaryNavigation: Array<{ label: string; icon: LucideIcon }> = [
   { label: 'Templates', icon: Sparkles },
   { label: 'Scheduled Launches', icon: Clock3 },
+  { label: 'Backups', icon: FolderClosed },
+  { label: 'Productivity Insights', icon: Zap },
   { label: 'Automation', icon: Zap },
   { label: 'Settings', icon: Settings },
 ]
@@ -351,6 +353,10 @@ export default function App() {
   const [quickLaunchShortcut, setQuickLaunchShortcut] = useState('CommandOrControl+Shift+Space')
   const [launchOnStartup, setLaunchOnStartup] = useState(false)
   const [workspaceNotes, setWorkspaceNotes] = useState('')
+  const [schedules, setSchedules] = useState<WorkspaceSchedule[]>([])
+  const [insights, setInsights] = useState<LaunchInsights | null>(null)
+  const [portableMode, setPortableMode] = useState(false)
+  const [scheduleTime, setScheduleTime] = useState('08:00')
   const [workspaceForm, setWorkspaceForm] = useState<WorkspaceInput>({
     name: '',
     description: '',
@@ -383,6 +389,9 @@ export default function App() {
     void window.workspaceBuddy.productivity.templates().then(setTemplates)
     void window.workspaceBuddy.productivity.getShortcut().then(setQuickLaunchShortcut)
     void window.workspaceBuddy.productivity.getLaunchOnStartup().then(setLaunchOnStartup)
+    void window.workspaceBuddy.schedules.list().then(setSchedules)
+    void window.workspaceBuddy.insights.get().then(setInsights)
+    void window.workspaceBuddy.portable.get().then(setPortableMode)
   }, [])
 
   useEffect(() => {
@@ -756,6 +765,59 @@ export default function App() {
     }
   }
 
+  async function saveWorkspaceSchedule(workspaceId: number, enabled = true) {
+    const saved = await window.workspaceBuddy.schedules.save({
+      workspaceId,
+      enabled,
+      time: scheduleTime,
+      days: [1, 2, 3, 4, 5],
+    })
+    setSchedules((current) => {
+      const remaining = current.filter((schedule) => schedule.workspaceId !== workspaceId)
+      return [...remaining, saved].sort((a, b) => a.time.localeCompare(b.time))
+    })
+  }
+
+  async function removeWorkspaceSchedule(schedule: WorkspaceSchedule) {
+    await window.workspaceBuddy.schedules.remove(schedule.id)
+    setSchedules((current) => current.filter((item) => item.id !== schedule.id))
+  }
+
+  async function createBackup() {
+    const result = await window.workspaceBuddy.backup.create()
+    setToast(result.message)
+  }
+
+  async function restoreBackup() {
+    const result = await window.workspaceBuddy.backup.restore()
+    setToast(result.message)
+    if (result.success) {
+      setWorkspaces(await window.workspaceBuddy.workspaces.list())
+      setApplications(await window.workspaceBuddy.applications.list())
+      setResources(await window.workspaceBuddy.resources.list())
+      setSchedules(await window.workspaceBuddy.schedules.list())
+      setDashboard(await window.workspaceBuddy.getDashboard())
+    }
+  }
+
+  async function exportWorkspace(workspace: WorkspaceRecord) {
+    const result = await window.workspaceBuddy.workspacesTransfer.export(workspace.id)
+    setToast(result.message)
+  }
+
+  async function importWorkspace() {
+    const result = await window.workspaceBuddy.workspacesTransfer.import()
+    setToast(result.message)
+    if (result.success) {
+      setWorkspaces(await window.workspaceBuddy.workspaces.list())
+      setDashboard(await window.workspaceBuddy.getDashboard())
+    }
+  }
+
+  async function refreshInsights() {
+    setInsights(await window.workspaceBuddy.insights.get())
+  }
+
   const filteredApplications = applications.filter((application) => {
     const query = search.toLowerCase()
     return `${application.name} ${application.publisher ?? ''} ${application.category} ${application.tags}`
@@ -814,7 +876,12 @@ export default function App() {
         <div className="nav-section">
           <p>Manage</p>
           {secondaryNavigation.map(({ label, icon: Icon }) => (
-            <button className="nav-item" key={label} type="button">
+            <button
+              className={`nav-item ${activePage === label ? 'active' : ''}`}
+              key={label}
+              type="button"
+              onClick={() => setActivePage(label)}
+            >
               <Icon size={18} strokeWidth={1.8} />
               <span>{label}</span>
             </button>
@@ -941,6 +1008,122 @@ export default function App() {
                 ))}
               </div>
             </section>
+          ) : activePage === 'Scheduled Launches' ? (
+            <section>
+              <div className="welcome">
+                <div>
+                  <p className="eyebrow">Automatic launch</p>
+                  <h1>Scheduled Launches</h1>
+                </div>
+                <label className="schedule-time-field">
+                  <span>Time</span>
+                  <input type="time" value={scheduleTime} onChange={(event) => setScheduleTime(event.target.value)} />
+                </label>
+              </div>
+              {workspaces.length === 0 ? (
+                <div className="empty-state library-empty">
+                  <h3>No workspaces available</h3>
+                  <p>Create a workspace before adding a schedule.</p>
+                </div>
+              ) : (
+                <div className="schedule-list">
+                  {workspaces.map((workspace) => {
+                    const schedule = schedules.find((item) => item.workspaceId === workspace.id)
+                    return (
+                      <article className="settings-card" key={workspace.id}>
+                        <div>
+                          <h3>{workspace.name}</h3>
+                          <p>{schedule ? `Scheduled at ${schedule.time}, weekdays ${schedule.days.join(', ')}` : 'No schedule configured'}</p>
+                        </div>
+                        <div className="button-row">
+                          {schedule && (
+                            <button className="icon-button" type="button" title="Remove schedule" onClick={() => void removeWorkspaceSchedule(schedule)}>
+                              <Trash2 size={15} />
+                            </button>
+                          )}
+                          <button className="secondary-button" type="button" onClick={() => void saveWorkspaceSchedule(workspace.id, true)}>
+                            <Clock3 size={15} />
+                            Schedule now
+                          </button>
+                        </div>
+                      </article>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+          ) : activePage === 'Backups' ? (
+            <section>
+              <div className="welcome">
+                <div>
+                  <p className="eyebrow">Local data</p>
+                  <h1>Backups</h1>
+                </div>
+                <div className="button-row">
+                  <button className="secondary-button" type="button" onClick={() => void importWorkspace()}>
+                    <Plus size={15} />
+                    Import workspace
+                  </button>
+                  <button className="primary-button" type="button" onClick={() => void createBackup()}>
+                    <FolderClosed size={15} />
+                    Create backup
+                  </button>
+                </div>
+              </div>
+              <div className="settings-grid">
+                <article className="settings-card">
+                  <div>
+                    <h3>Full backup</h3>
+                    <p>Create a versioned JSON snapshot of applications, resources, workspaces, and settings.</p>
+                  </div>
+                  <button className="secondary-button" type="button" onClick={() => void restoreBackup()}>Restore backup</button>
+                </article>
+                {workspaces.map((workspace) => (
+                  <article className="settings-card" key={workspace.id}>
+                    <div>
+                      <h3>{workspace.name}</h3>
+                      <p>Export this workspace as a standalone JSON file.</p>
+                    </div>
+                    <button className="secondary-button" type="button" onClick={() => void exportWorkspace(workspace)}>
+                      <ExternalLink size={15} />
+                      Export
+                    </button>
+                  </article>
+                ))}
+              </div>
+            </section>
+          ) : activePage === 'Productivity Insights' ? (
+            <section>
+              <div className="welcome">
+                <div>
+                  <p className="eyebrow">Optional local analysis</p>
+                  <h1>Productivity Insights</h1>
+                </div>
+                <button className="secondary-button" type="button" onClick={() => void refreshInsights()}>
+                  <RefreshCw size={15} />
+                  Refresh
+                </button>
+              </div>
+              <div className="stats-grid">
+                <article className="stat-card"><div><span>Total launches</span><strong>{insights?.totalLaunches ?? 0}</strong></div></article>
+                <article className="stat-card"><div><span>Failed launches</span><strong>{insights?.failedLaunches ?? 0}</strong></div></article>
+                <article className="stat-card"><div><span>Success rate</span><strong>{insights?.successRate ?? 100}%</strong></div></article>
+              </div>
+              <div className="insights-grid">
+                <article className="settings-card insights-card">
+                  <h3>Top applications</h3>
+                  {(insights?.applications ?? []).map((application) => (
+                    <div className="insight-row" key={application.id}><span>{application.name}</span><strong>{application.launchCount}</strong></div>
+                  ))}
+                </article>
+                <article className="settings-card insights-card">
+                  <h3>Top workspaces</h3>
+                  {(insights?.workspaces ?? []).map((workspace, index) => (
+                    <div className="insight-row" key={`${workspace.id}-${index}`}><span>{workspace.name}</span><strong>{workspace.launchCount}</strong></div>
+                  ))}
+                </article>
+              </div>
+            </section>
           ) : activePage === 'Settings' ? (
             <section>
               <div className="welcome">
@@ -971,6 +1154,26 @@ export default function App() {
                     onChange={(event) => setQuickLaunchShortcut(event.target.value)}
                     onBlur={() => void updateGlobalShortcut(quickLaunchShortcut)}
                   />
+                </article>
+                <article className="settings-card">
+                  <div>
+                    <h3>Portable mode</h3>
+                    <p>Not enabled: moving the SQLite database requires a validated storage-migration pass.</p>
+                  </div>
+                  <label className="toggle">
+                    <input
+                      type="checkbox"
+                      checked={portableMode}
+                      onChange={(event) => {
+                        if (event.target.checked) {
+                          setToast('Portable mode migration is not enabled until the storage migration pass')
+                        } else {
+                          void window.workspaceBuddy.portable.set(false).then(() => setPortableMode(false))
+                        }
+                      }}
+                    />
+                    <span />
+                  </label>
                 </article>
               </div>
             </section>

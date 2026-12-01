@@ -55,6 +55,61 @@ interface WorkspaceBuddyApi {
     setWorkspaceNotes: (id: number, notes: string) => Promise<WorkspaceRecord>
   }
   onQuickLaunchOpen: (callback: () => void) => () => void
+  schedules: {
+    list: () => Promise<WorkspaceSchedule[]>
+    save: (input: WorkspaceScheduleInput) => Promise<WorkspaceSchedule>
+    remove: (id: number) => Promise<void>
+  }
+  backup: {
+    create: () => Promise<AdvancedOperationResult>
+    restore: () => Promise<AdvancedOperationResult>
+  }
+  workspacesTransfer: {
+    export: (id: number) => Promise<AdvancedOperationResult>
+    import: () => Promise<AdvancedOperationResult & { workspace?: WorkspaceRecord }>
+  }
+  insights: {
+    get: () => Promise<LaunchInsights>
+  }
+  portable: {
+    get: () => Promise<boolean>
+    set: (enabled: boolean) => Promise<void>
+  }
+}
+
+interface WorkspaceSchedule {
+  id: number
+  workspaceId: number
+  workspaceName: string
+  enabled: boolean
+  time: string
+  days: number[]
+  lastRunAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+interface WorkspaceScheduleInput {
+  workspaceId: number
+  enabled: boolean
+  time: string
+  days: number[]
+}
+
+interface AdvancedOperationResult {
+  success: boolean
+  canceled: boolean
+  message: string
+  filePath?: string
+}
+
+interface LaunchInsights {
+  applications: Array<{ id: number; name: string; launchCount: number; lastLaunchedAt: string | null }>
+  workspaces: Array<{ id: number | null; name: string; launchCount: number }>
+  trend: Array<{ day: string; launches: number }>
+  totalLaunches: number
+  failedLaunches: number
+  successRate: number
 }
 
 interface LaunchHistoryRecord {

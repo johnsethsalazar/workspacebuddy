@@ -8,6 +8,7 @@ import { discoverApplications } from './application-discovery'
 let mainWindow: BrowserWindow | null = null
 let database: DatabaseService | null = null
 let tray: Tray | null = null
+let scheduleTimer: NodeJS.Timeout | null = null
 
 function isValidDashboardRequest(event: Electron.IpcMainInvokeEvent) {
   return event.senderFrame?.url.startsWith(
@@ -94,6 +95,21 @@ function updateTray() {
 
 app.whenReady().then(() => {
   database = new DatabaseService()
+
+  const checkScheduledWorkspaces = async () => {
+    const dueSchedules = database?.getDueSchedules(new Date()) ?? []
+    for (const schedule of dueSchedules) {
+      database?.markScheduleRun(schedule.id)
+      const workspace = database?.getWorkspace(schedule.workspaceId)
+      if (!workspace) continue
+      await new Promise<void>((resolve) => {
+        mainWindow?.webContents.executeJavaScript(
+          `window.workspaceBuddy?.workspaces.launch(${workspace.id})`,
+        ).finally(() => resolve())
+      })
+    }
+  }
+  scheduleTimer = setInterval(() => void checkScheduledWorkspaces(), 30_000)
 
   if (process.platform === 'win32') updateTray()
 
@@ -470,6 +486,178 @@ app.whenReady().then(() => {
     }
   })
 
+  ipcMain.handle('schedules:list', (event) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    return database?.listSchedules() ?? []
+  })
+
+  ipcMain.handle('schedules:save', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid schedule input')
+    const value = payload as Parameters<DatabaseService['upsertSchedule']>[0]
+    return database?.upsertSchedule(value)
+  })
+
+  ipcMain.handle('schedules:remove', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    const value = payload as { id: number }
+    if (!Number.isInteger(value.id) || value.id < 1) throw new Error('Invalid schedule ID')
+    database?.removeSchedule(value.id)
+  })
+
+  ipcMain.handle('backup:create', async (event) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (!mainWindow) throw new Error('Application window is unavailable')
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: 'Create WorkSpace Buddy backup',
+      defaultPath: path.join(app.getPath('documents'), `workspace-buddy-backup-${new Date().toISOString().slice(0, 10)}.json`),
+      filters: [{ name: 'WorkSpace Buddy backup', extensions: ['json'] }],
+    })
+    if (result.canceled || !result.filePath) return { success: false, canceled: true, message: 'Backup canceled' }
+    try {
+      fs.writeFileSync(result.filePath, JSON.stringify(database?.createBackupSnapshot(), null, 2), 'utf8')
+      database?.recordBackup(result.filePath, 'success')
+      return { success: true, canceled: false, message: 'Backup created', filePath: result.filePath }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Backup failed'
+      database?.recordBackup(result.filePath, 'failed', message)
+      return { success: false, canceled: false, message }
+    }
+  })
+
+  ipcMain.handle('backup:restore', async (event) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (!mainWindow) throw new Error('Application window is unavailable')
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Restore WorkSpace Buddy backup',
+      properties: ['openFile'],
+      filters: [{ name: 'WorkSpace Buddy backup', extensions: ['json'] }],
+    })
+    if (result.canceled || result.filePaths.length === 0) return { success: false, canceled: true, message: 'Restore canceled' }
+
+    const confirmed = await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      buttons: ['Cancel', 'Restore backup'],
+      defaultId: 0,
+      cancelId: 0,
+      title: 'Restore backup',
+      message: 'Restore this backup?',
+      detail: 'This replaces matching workspaces and library data. Existing unmatched records may remain.',
+    })
+    if (confirmed.response !== 1) return { success: false, canceled: true, message: 'Restore canceled' }
+
+    try {
+      const parsed = JSON.parse(fs.readFileSync(result.filePaths[0], 'utf8')) as unknown
+      database?.validateBackupSnapshot(parsed)
+      const backup = parsed as {
+        workspaces: Array<{ name: string; description?: string; color?: string; category?: string; tags?: string; favorite?: boolean; launchMode?: 'sequential' | 'parallel'; launchDelayMs?: number; resources?: Array<{ applicationId?: number; kind: WorkspaceResource['kind']; name: string; pathOrUrl?: string; groupName?: string; position: number; launchDelayMs?: number; arguments?: string; workingDirectory?: string }> }>
+        applications: Array<{ name: string; executablePath?: string | null; uri?: string | null; publisher?: string | null; description?: string; category?: string; tags?: string; arguments?: string; workingDirectory?: string | null; favorite?: boolean; source?: string }>
+        resources: Array<{ name: string; kind: 'website' | 'file' | 'folder' | 'script' | 'other'; pathOrUrl: string; description?: string; category?: string; tags?: string; favorite?: boolean; browser?: string | null }>
+      }
+      for (const application of backup.applications) {
+        database?.upsertApplication(application)
+      }
+      for (const resource of backup.resources) {
+        database?.upsertResource(resource)
+      }
+      for (const workspace of backup.workspaces) {
+        const saved = database?.upsertWorkspace(workspace)
+        if (saved) {
+          database?.replaceWorkspaceResources(saved.id, workspace.resources || [])
+        }
+      }
+      updateTray()
+      return { success: true, canceled: false, message: 'Backup restored' }
+    } catch (error) {
+      return {
+        success: false,
+        canceled: false,
+        message: error instanceof Error ? error.message : 'Restore failed',
+      }
+    }
+  })
+
+  ipcMain.handle('workspaces:export', async (event, payload: unknown) => {
+     if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+     if (!mainWindow) throw new Error('Application window is unavailable')
+     const value = payload as { id: number }
+     if (!Number.isInteger(value.id) || value.id < 1) throw new Error('Invalid workspace ID')
+     const workspace = database?.getWorkspace(value.id)
+     if (!workspace) throw new Error('Workspace not found')
+     const result = await dialog.showSaveDialog(mainWindow, {
+       title: 'Export workspace',
+       defaultPath: path.join(app.getPath('documents'), `${workspace.name.replace(/[<>:"/\\|?*]/g, '-')}.workspace.json`),
+       filters: [{ name: 'Workspace JSON', extensions: ['json'] }],
+     })
+     if (result.canceled || !result.filePath) return { success: false, canceled: true, message: 'Export canceled' }
+     fs.writeFileSync(result.filePath, JSON.stringify({
+       format: 'workspace-buddy-workspace',
+       version: 1,
+       workspace,
+     }, null, 2), 'utf8')
+     return { success: true, canceled: false, message: 'Workspace exported', filePath: result.filePath }
+  })
+
+  ipcMain.handle('workspaces:import', async (event) => {
+     if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+     if (!mainWindow) throw new Error('Application window is unavailable')
+     const result = await dialog.showOpenDialog(mainWindow, {
+       title: 'Import workspace',
+       properties: ['openFile'],
+       filters: [{ name: 'Workspace JSON', extensions: ['json'] }],
+     })
+     if (result.canceled || result.filePaths.length === 0) return { success: false, canceled: true, message: 'Import canceled' }
+     try {
+       const parsed = JSON.parse(fs.readFileSync(result.filePaths[0], 'utf8')) as {
+         format?: unknown
+         version?: unknown
+         workspace?: { name?: unknown; description?: unknown; color?: unknown; category?: unknown; tags?: unknown; launchMode?: unknown; launchDelayMs?: unknown; resources?: unknown }
+       }
+       if (parsed.format !== 'workspace-buddy-workspace' || parsed.version !== 1 || !parsed.workspace ||
+         typeof parsed.workspace.name !== 'string' || !parsed.workspace.name.trim() ||
+         !Array.isArray(parsed.workspace.resources)) {
+         throw new Error('Invalid workspace JSON')
+       }
+       const workspaceInput = {
+         name: parsed.workspace.name,
+         description: typeof parsed.workspace.description === 'string' ? parsed.workspace.description : '',
+         color: typeof parsed.workspace.color === 'string' ? parsed.workspace.color : '#6366f1',
+         category: typeof parsed.workspace.category === 'string' ? parsed.workspace.category : 'Uncategorized',
+         tags: typeof parsed.workspace.tags === 'string' ? parsed.workspace.tags : '',
+         launchMode: parsed.workspace.launchMode === 'parallel' ? 'parallel' as const : 'sequential' as const,
+         launchDelayMs: typeof parsed.workspace.launchDelayMs === 'number' ? parsed.workspace.launchDelayMs : 500,
+       }
+       const saved = database?.upsertWorkspace(workspaceInput)
+       if (saved) {
+         database?.replaceWorkspaceResources(saved.id, parsed.workspace.resources as Parameters<DatabaseService['replaceWorkspaceResources']>[1])
+       }
+       updateTray()
+       return { success: true, canceled: false, message: 'Workspace imported', workspace: saved }
+     } catch (error) {
+       return { success: false, canceled: false, message: error instanceof Error ? error.message : 'Import failed' }
+     }
+  })
+
+  ipcMain.handle('insights:get', (event) => {
+     if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+     return database?.getLaunchInsights()
+  })
+
+  ipcMain.handle('portable:get', (event) => {
+     if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+     return database?.getSetting('portable_mode') === '1'
+  })
+
+  ipcMain.handle('portable:set', (event, payload: unknown) => {
+     if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+     const value = payload as { enabled: boolean; directory?: string }
+     if (typeof value.enabled !== 'boolean') throw new Error('Invalid portable mode setting')
+     if (value.enabled) {
+       throw new Error('Portable data migration requires an explicit restart in an implementation pass')
+     }
+     database?.setSetting('portable_mode', '0')
+  })
+
   ipcMain.handle('productivity:history', (event) => {
     if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
     return database?.listLaunchHistory() ?? []
@@ -574,6 +762,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   globalShortcut.unregisterAll()
+  if (scheduleTimer) clearInterval(scheduleTimer)
   tray?.destroy()
   database?.close()
 })

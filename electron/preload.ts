@@ -55,6 +55,61 @@ export interface ElectronApi {
     setWorkspaceNotes: (id: number, notes: string) => Promise<WorkspaceRecord>
   }
   onQuickLaunchOpen: (callback: () => void) => () => void
+  schedules: {
+    list: () => Promise<WorkspaceSchedule[]>
+    save: (input: WorkspaceScheduleInput) => Promise<WorkspaceSchedule>
+    remove: (id: number) => Promise<void>
+  }
+  backup: {
+    create: () => Promise<AdvancedOperationResult>
+    restore: () => Promise<AdvancedOperationResult>
+  }
+  workspacesTransfer: {
+    export: (id: number) => Promise<AdvancedOperationResult>
+    import: () => Promise<AdvancedOperationResult & { workspace?: WorkspaceRecord }>
+  }
+  insights: {
+    get: () => Promise<LaunchInsights>
+  }
+  portable: {
+    get: () => Promise<boolean>
+    set: (enabled: boolean) => Promise<void>
+  }
+}
+
+export interface WorkspaceSchedule {
+  id: number
+  workspaceId: number
+  workspaceName: string
+  enabled: boolean
+  time: string
+  days: number[]
+  lastRunAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface WorkspaceScheduleInput {
+  workspaceId: number
+  enabled: boolean
+  time: string
+  days: number[]
+}
+
+export interface AdvancedOperationResult {
+  success: boolean
+  canceled: boolean
+  message: string
+  filePath?: string
+}
+
+export interface LaunchInsights {
+  applications: Array<{ id: number; name: string; launchCount: number; lastLaunchedAt: string | null }>
+  workspaces: Array<{ id: number | null; name: string; launchCount: number }>
+  trend: Array<{ day: string; launches: number }>
+  totalLaunches: number
+  failedLaunches: number
+  successRate: number
 }
 
 export interface LaunchHistoryRecord {
@@ -246,6 +301,26 @@ const api: ElectronApi = {
     const listener = () => callback()
     ipcRenderer.on('quick-launch:open', listener)
     return () => ipcRenderer.removeListener('quick-launch:open', listener)
+  },
+  schedules: {
+    list: () => ipcRenderer.invoke('schedules:list'),
+    save: (input) => ipcRenderer.invoke('schedules:save', input),
+    remove: (id) => ipcRenderer.invoke('schedules:remove', { id }),
+  },
+  backup: {
+    create: () => ipcRenderer.invoke('backup:create'),
+    restore: () => ipcRenderer.invoke('backup:restore'),
+  },
+  workspacesTransfer: {
+    export: (id) => ipcRenderer.invoke('workspaces:export', { id }),
+    import: () => ipcRenderer.invoke('workspaces:import'),
+  },
+  insights: {
+    get: () => ipcRenderer.invoke('insights:get'),
+  },
+  portable: {
+    get: () => ipcRenderer.invoke('portable:get'),
+    set: (enabled) => ipcRenderer.invoke('portable:set', { enabled }),
   },
 }
 

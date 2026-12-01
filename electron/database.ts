@@ -137,6 +137,25 @@ export interface WorkspaceTemplate {
   updatedAt: string
 }
 
+export interface WorkspaceSchedule {
+  id: number
+  workspaceId: number
+  workspaceName: string
+  enabled: boolean
+  time: string
+  days: number[]
+  lastRunAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface WorkspaceScheduleInput {
+  workspaceId: number
+  enabled: boolean
+  time: string
+  days: number[]
+}
+
 export class DatabaseService {
   private db: Database.Database
 
@@ -245,6 +264,26 @@ export class DatabaseService {
       CREATE TABLE IF NOT EXISTS user_settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS workspace_schedules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id INTEGER NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        schedule_time TEXT NOT NULL,
+        days TEXT NOT NULL DEFAULT '1,2,3,4,5',
+        last_run_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS backup_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        file_path TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('success','failed')),
+        created_at TEXT NOT NULL,
+        error_message TEXT
       );
 
       CREATE INDEX IF NOT EXISTS idx_launch_history_launched_at
@@ -597,6 +636,53 @@ export class DatabaseService {
     this.db.prepare('DELETE FROM launch_history').run()
   }
 
+  getLaunchInsights() {
+    const applications = this.db.prepare(`
+      SELECT id, name, launch_count AS launchCount, last_launched_at AS lastLaunchedAt
+      FROM applications
+      ORDER BY launch_count DESC, name COLLATE NOCASE ASC
+      LIMIT 10
+    `).all() as Array<{ id: number; name: string; launchCount: number; lastLaunchedAt: string | null }>
+
+    const workspaces = this.db.prepare(`
+      SELECT resource_id AS id,
+        CASE
+          WHEN w.name IS NULL THEN 'Removed workspace'
+          ELSE w.name
+        END AS name,
+        COUNT(*) AS launchCount
+      FROM launch_history lh
+      LEFT JOIN workspaces w ON w.id = lh.resource_id
+      WHERE lh.resource_type = 'workspace'
+      GROUP BY lh.resource_id
+      ORDER BY launchCount DESC
+      LIMIT 10
+    `).all() as Array<{ id: number | null; name: string; launchCount: number }>
+
+    const trend = this.db.prepare(`
+      SELECT substr(launched_at, 1, 10) AS day, COUNT(*) AS launches
+      FROM launch_history
+      WHERE launched_at >= ?
+      GROUP BY day
+      ORDER BY day DESC
+      LIMIT 30
+    `).all(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()) as Array<{ day: string; launches: number }>
+
+    const totalRow = this.db.prepare('SELECT COUNT(*) AS total FROM launch_history').get() as { total: number }
+    const failedRow = this.db.prepare(`
+      SELECT COUNT(*) AS total FROM launch_history WHERE status = 'failed'
+    `).get() as { total: number }
+
+    return {
+      applications,
+      workspaces,
+      trend,
+      totalLaunches: totalRow.total,
+      failedLaunches: failedRow.total,
+      successRate: totalRow.total === 0 ? 100 : Math.round(((totalRow.total - failedRow.total) / totalRow.total) * 100),
+    }
+  }
+
   getSetting(key: string): string | null {
     const row = this.db.prepare('SELECT value FROM user_settings WHERE key = ?').get(key) as { value: string } | undefined
     return row?.value ?? null
@@ -691,6 +777,121 @@ export class DatabaseService {
     for (const template of templates) {
       insert.run(template.name, template.description, template.category, template.color, template.payload, now, now)
     }
+  }
+
+  listSchedules(): WorkspaceSchedule[] {
+    const rows = this.db.prepare(`
+      SELECT ws.id, ws.workspace_id AS workspaceId, w.name AS workspaceName,
+        ws.enabled, ws.schedule_time AS time, ws.days,
+        ws.last_run_at AS lastRunAt, ws.created_at AS createdAt, ws.updated_at AS updatedAt
+      FROM workspace_schedules ws
+      JOIN workspaces w ON w.id = ws.workspace_id
+      ORDER BY ws.schedule_time ASC, w.name COLLATE NOCASE ASC
+    `).all() as Array<Omit<WorkspaceSchedule, 'enabled' | 'days'> & { enabled: number; days: string }>
+    return rows.map((row) => ({
+      ...row,
+      enabled: Boolean(row.enabled),
+      days: row.days.split(',').map((day) => Number(day)).filter(Number.isInteger),
+    }))
+  }
+
+  upsertSchedule(input: WorkspaceScheduleInput): WorkspaceSchedule {
+    if (!Number.isInteger(input.workspaceId) || input.workspaceId < 1) throw new Error('Invalid workspace')
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(input.time)) throw new Error('Invalid schedule time')
+    if (!this.getWorkspace(input.workspaceId)) throw new Error('Workspace not found')
+    const days = [...new Set(input.days.filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))]
+      .sort((a, b) => a - b)
+    if (days.length === 0) throw new Error('Select at least one weekday')
+    const now = new Date().toISOString()
+    const existing = this.db.prepare('SELECT id FROM workspace_schedules WHERE workspace_id = ?')
+      .get(input.workspaceId) as { id: number } | undefined
+    if (existing) {
+      this.db.prepare(`
+        UPDATE workspace_schedules SET enabled = ?, schedule_time = ?, days = ?, updated_at = ?
+        WHERE id = ?
+      `).run(input.enabled ? 1 : 0, input.time, days.join(','), now, existing.id)
+    } else {
+      this.db.prepare(`
+        INSERT INTO workspace_schedules (
+          workspace_id, enabled, schedule_time, days, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+      `).run(input.workspaceId, input.enabled ? 1 : 0, input.time, days.join(','), now, now)
+    }
+    return this.listSchedules().find((schedule) => schedule.workspaceId === input.workspaceId)!
+  }
+
+  removeSchedule(id: number) {
+    const result = this.db.prepare('DELETE FROM workspace_schedules WHERE id = ?').run(id)
+    if (result.changes === 0) throw new Error('Schedule not found')
+  }
+
+  getDueSchedules(now = new Date(), windowMinutes = 1): WorkspaceSchedule[] {
+    const localDay = now.getDay()
+    const localTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+    return this.listSchedules().filter((schedule) => {
+      if (!schedule.enabled || !schedule.days.includes(localDay)) return false
+      const [hour, minute] = schedule.time.split(':').map(Number)
+      const scheduledMinutes = hour * 60 + minute
+      const currentMinutes = now.getHours() * 60 + now.getMinutes()
+      const withinWindow = scheduledMinutes <= currentMinutes &&
+        currentMinutes - scheduledMinutes < windowMinutes
+      if (!withinWindow) return false
+      if (schedule.lastRunAt) {
+        const lastRun = new Date(schedule.lastRunAt)
+        if (
+          lastRun.getFullYear() === now.getFullYear() &&
+          lastRun.getMonth() === now.getMonth() &&
+          lastRun.getDate() === now.getDate() &&
+          lastRun.getHours() === now.getHours() &&
+          lastRun.getMinutes() === now.getMinutes()
+        ) return false
+      }
+      return localTime !== ''
+    })
+  }
+
+  markScheduleRun(id: number) {
+    this.db.prepare('UPDATE workspace_schedules SET last_run_at = ?, updated_at = ? WHERE id = ?')
+      .run(new Date().toISOString(), new Date().toISOString(), id)
+  }
+
+  createBackupSnapshot() {
+    return {
+      format: 'workspace-buddy',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      workspaces: this.listWorkspaces(),
+      applications: this.listApplications(),
+      resources: this.listResources(),
+      schedules: this.listSchedules(),
+      settings: this.db.prepare('SELECT key, value FROM user_settings').all(),
+    }
+  }
+
+  validateBackupSnapshot(value: unknown) {
+    if (!value || typeof value !== 'object') throw new Error('Invalid backup JSON')
+    const backup = value as {
+      format?: unknown
+      version?: unknown
+      workspaces?: unknown
+      applications?: unknown
+      resources?: unknown
+      schedules?: unknown
+    }
+    if (backup.format !== 'workspace-buddy') throw new Error('Unsupported backup format')
+    if (backup.version !== 1) throw new Error('Unsupported backup version')
+    if (!Array.isArray(backup.workspaces) || !Array.isArray(backup.applications) ||
+      !Array.isArray(backup.resources) || !Array.isArray(backup.schedules)) {
+      throw new Error('Backup is missing required data')
+    }
+    return backup
+  }
+
+  recordBackup(filePath: string, status: 'success' | 'failed', errorMessage?: string) {
+    this.db.prepare(`
+      INSERT INTO backup_history (file_path, status, created_at, error_message)
+      VALUES (?, ?, ?, ?)
+    `).run(filePath, status, new Date().toISOString(), errorMessage || null)
   }
 
   listWorkspaces(): WorkspaceRecord[] {
