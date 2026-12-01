@@ -19,6 +19,9 @@ import {
   ExternalLink,
   RefreshCw,
   FolderOpen,
+  Play,
+  GripVertical,
+  X,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -60,6 +63,81 @@ function formatDate(date: Date) {
     month: 'long',
     day: 'numeric',
   }).format(date)
+}
+
+interface WorkspaceLibraryProps {
+  workspaces: WorkspaceRecord[]
+  applications: ApplicationRecord[]
+  onCreate: () => void
+  onEdit: (workspace: WorkspaceRecord) => void
+  onFavorite: (workspace: WorkspaceRecord) => void
+  onRemove: (workspace: WorkspaceRecord) => void
+  onLaunch: (workspace: WorkspaceRecord) => void
+}
+
+function WorkspaceLibrary({
+  workspaces,
+  onCreate,
+  onEdit,
+  onFavorite,
+  onRemove,
+  onLaunch,
+}: WorkspaceLibraryProps) {
+  return (
+    <section>
+      <div className="welcome">
+        <div>
+          <p className="eyebrow">Workspace management</p>
+          <h1>My Workspaces</h1>
+        </div>
+        <button className="primary-button" type="button" onClick={onCreate}>
+          <Plus size={17} />
+          New workspace
+        </button>
+      </div>
+      {workspaces.length === 0 ? (
+        <div className="empty-state library-empty">
+          <div className="empty-icon"><Boxes size={24} /></div>
+          <h3>Create your first workspace</h3>
+          <p>Combine applications and resources into a one-click working environment.</p>
+          <button className="secondary-button" type="button" onClick={onCreate}>
+            <Plus size={16} />
+            Create workspace
+          </button>
+        </div>
+      ) : (
+        <div className="workspace-manager-grid">
+          {workspaces.map((workspace) => (
+            <article className="workspace-manager-card" key={workspace.id}>
+              <div className="workspace-cover" style={{ background: `linear-gradient(135deg, ${workspace.color}55, #202430)` }}>
+                <Boxes size={22} />
+              </div>
+              <div className="workspace-card-body">
+                <div className="workspace-card-title">
+                  <div>
+                    <h3>{workspace.name}</h3>
+                    <p>{workspace.resources.length} resource(s)</p>
+                  </div>
+                  <button className="icon-button favorite-button" type="button" title="Favorite" onClick={() => onFavorite(workspace)}>
+                    <Heart size={15} fill={workspace.favorite ? 'currentColor' : 'none'} />
+                  </button>
+                </div>
+                {workspace.description && <p className="workspace-description">{workspace.description}</p>}
+                <div className="workspace-card-actions">
+                  <button className="launch-button" type="button" onClick={() => onLaunch(workspace)}>
+                    <Play size={14} />
+                    Launch
+                  </button>
+                  <button className="icon-button" type="button" title="Edit workspace" onClick={() => onEdit(workspace)}><Pencil size={15} /></button>
+                  <button className="icon-button" type="button" title="Delete workspace" onClick={() => onRemove(workspace)}><Trash2 size={15} /></button>
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  )
 }
 
 interface ApplicationLibraryProps {
@@ -164,6 +242,19 @@ export default function App() {
   const [toast, setToast] = useState('')
   const [showAddDialog, setShowAddDialog] = useState(false)
   const [editingApplication, setEditingApplication] = useState<ApplicationRecord | null>(null)
+  const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([])
+  const [showWorkspaceDialog, setShowWorkspaceDialog] = useState(false)
+  const [editingWorkspace, setEditingWorkspace] = useState<WorkspaceRecord | null>(null)
+  const [workspaceResources, setWorkspaceResources] = useState<WorkspaceResourceInput[]>([])
+  const [workspaceForm, setWorkspaceForm] = useState<WorkspaceInput>({
+    name: '',
+    description: '',
+    color: '#6366f1',
+    category: 'Uncategorized',
+    tags: '',
+    launchMode: 'sequential',
+    launchDelayMs: 500,
+  })
   const [form, setForm] = useState<ApplicationInput>({
     name: '',
     executablePath: '',
@@ -181,6 +272,7 @@ export default function App() {
     void window.workspaceBuddy.getDashboard().then(setDashboard)
     void window.workspaceBuddy.getPlatform().then(setPlatform)
     void window.workspaceBuddy.applications.list().then(setApplications)
+    void window.workspaceBuddy.workspaces.list().then(setWorkspaces)
   }, [])
 
   useEffect(() => {
@@ -286,6 +378,121 @@ export default function App() {
     }
   }
 
+  function openWorkspaceEditor(workspace?: WorkspaceRecord) {
+    if (workspace) {
+      setEditingWorkspace(workspace)
+      setWorkspaceForm({
+        name: workspace.name,
+        description: workspace.description,
+        color: workspace.color,
+        category: workspace.category,
+        tags: workspace.tags,
+        favorite: workspace.favorite,
+        launchMode: workspace.launchMode,
+        launchDelayMs: workspace.launchDelayMs,
+      })
+      setWorkspaceResources(workspace.resources.map((resource, index) => ({
+        applicationId: resource.applicationId ?? undefined,
+        kind: resource.kind,
+        name: resource.name,
+        pathOrUrl: resource.pathOrUrl ?? undefined,
+        groupName: resource.groupName,
+        position: index,
+        launchDelayMs: resource.launchDelayMs,
+        arguments: resource.arguments,
+        workingDirectory: resource.workingDirectory ?? undefined,
+      })))
+    } else {
+      setEditingWorkspace(null)
+      setWorkspaceForm({
+        name: '',
+        description: '',
+        color: '#6366f1',
+        category: 'Uncategorized',
+        tags: '',
+        launchMode: 'sequential',
+        launchDelayMs: 500,
+      })
+      setWorkspaceResources([])
+    }
+    setShowWorkspaceDialog(true)
+  }
+
+  async function saveWorkspace() {
+    try {
+      let saved: WorkspaceRecord
+      if (editingWorkspace) {
+        saved = await window.workspaceBuddy.workspaces.update(editingWorkspace.id, workspaceForm)
+      } else {
+        saved = await window.workspaceBuddy.workspaces.create(workspaceForm)
+      }
+      saved = await window.workspaceBuddy.workspaces.replaceResources(
+        saved.id,
+        workspaceResources.map((resource, index) => ({ ...resource, position: index })),
+      )
+      setWorkspaces((current) => {
+        const remaining = current.filter((workspace) => workspace.id !== saved.id)
+        return [saved, ...remaining].sort((a, b) => a.name.localeCompare(b.name))
+      })
+      setDashboard(await window.workspaceBuddy.getDashboard())
+      setShowWorkspaceDialog(false)
+      setEditingWorkspace(null)
+      setToast(editingWorkspace ? 'Workspace updated' : 'Workspace created')
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : 'Unable to save workspace')
+    }
+  }
+
+  async function removeWorkspace(workspace: WorkspaceRecord) {
+    await window.workspaceBuddy.workspaces.remove(workspace.id)
+    setWorkspaces((current) => current.filter((item) => item.id !== workspace.id))
+    setDashboard(await window.workspaceBuddy.getDashboard())
+    setToast(`${workspace.name} deleted`)
+  }
+
+  async function toggleWorkspaceFavorite(workspace: WorkspaceRecord) {
+    const updated = await window.workspaceBuddy.workspaces.setFavorite(workspace.id, !workspace.favorite)
+    setWorkspaces((current) => current.map((item) => item.id === updated.id ? updated : item))
+  }
+
+  async function launchWorkspace(workspace: WorkspaceRecord) {
+    setToast(`Launching ${workspace.name}…`)
+    const result = await window.workspaceBuddy.workspaces.launch(workspace.id)
+    setToast(result.message)
+    setDashboard(await window.workspaceBuddy.getDashboard())
+  }
+
+  function addApplicationResource(applicationId: number) {
+    const application = applications.find((item) => item.id === applicationId)
+    if (!application) return
+    setWorkspaceResources((current) => [...current, {
+      applicationId,
+      kind: 'application',
+      name: application.name,
+      groupName: 'Applications',
+      position: current.length,
+      launchDelayMs: 500,
+      arguments: application.arguments,
+      workingDirectory: application.workingDirectory ?? undefined,
+    }])
+  }
+
+  function moveWorkspaceResource(index: number, direction: -1 | 1) {
+    setWorkspaceResources((current) => {
+      const destination = index + direction
+      if (destination < 0 || destination >= current.length) return current
+      const reordered = [...current]
+      ;[reordered[index], reordered[destination]] = [reordered[destination], reordered[index]]
+      return reordered.map((resource, position) => ({ ...resource, position }))
+    })
+  }
+
+  function removeWorkspaceResource(index: number) {
+    setWorkspaceResources((current) => current
+      .filter((_, resourceIndex) => resourceIndex !== index)
+      .map((resource, position) => ({ ...resource, position })))
+  }
+
   const filteredApplications = applications.filter((application) => {
     const query = search.toLowerCase()
     return `${application.name} ${application.publisher ?? ''} ${application.category} ${application.tags}`
@@ -361,6 +568,16 @@ export default function App() {
               onFavorite={toggleFavorite}
               onRemove={removeApplication}
               onLaunch={launchApplication}
+            />
+          ) : activePage === 'My Workspaces' ? (
+            <WorkspaceLibrary
+              workspaces={workspaces}
+              applications={applications}
+              onCreate={() => openWorkspaceEditor()}
+              onEdit={openWorkspaceEditor}
+              onFavorite={toggleWorkspaceFavorite}
+              onRemove={removeWorkspace}
+              onLaunch={launchWorkspace}
             />
           ) : (
           <>
@@ -491,6 +708,104 @@ export default function App() {
               <button className="secondary-button" type="button" onClick={() => setShowAddDialog(false)}>Cancel</button>
               <button className="primary-button" type="button" onClick={saveApplication}>
                 {editingApplication ? 'Save changes' : 'Add application'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+      {showWorkspaceDialog && (
+        <div className="dialog-backdrop" role="presentation">
+          <section className="dialog workspace-dialog" role="dialog" aria-modal="true" aria-label={editingWorkspace ? 'Edit workspace' : 'Create workspace'}>
+            <div className="dialog-header">
+              <div>
+                <p className="eyebrow">{editingWorkspace ? 'Workspace settings' : 'New workspace'}</p>
+                <h2>{editingWorkspace ? 'Edit workspace' : 'Create workspace'}</h2>
+              </div>
+              <button className="icon-button" type="button" onClick={() => setShowWorkspaceDialog(false)}>×</button>
+            </div>
+            <div className="workspace-editor-grid">
+              <div className="form-grid workspace-details">
+                <label className="field field-wide">
+                  <span>Name</span>
+                  <input value={workspaceForm.name} onChange={(event) => setWorkspaceForm({ ...workspaceForm, name: event.target.value })} />
+                </label>
+                <label className="field field-wide">
+                  <span>Description</span>
+                  <textarea value={workspaceForm.description ?? ''} onChange={(event) => setWorkspaceForm({ ...workspaceForm, description: event.target.value })} />
+                </label>
+                <label className="field">
+                  <span>Category</span>
+                  <input value={workspaceForm.category ?? ''} onChange={(event) => setWorkspaceForm({ ...workspaceForm, category: event.target.value })} />
+                </label>
+                <label className="field">
+                  <span>Accent color</span>
+                  <input type="color" value={workspaceForm.color ?? '#6366f1'} onChange={(event) => setWorkspaceForm({ ...workspaceForm, color: event.target.value })} />
+                </label>
+                <label className="field field-wide">
+                  <span>Tags</span>
+                  <input value={workspaceForm.tags ?? ''} onChange={(event) => setWorkspaceForm({ ...workspaceForm, tags: event.target.value })} />
+                </label>
+                <label className="field">
+                  <span>Launch mode</span>
+                  <select value={workspaceForm.launchMode} onChange={(event) => setWorkspaceForm({ ...workspaceForm, launchMode: event.target.value as 'sequential' | 'parallel' })}>
+                    <option value="sequential">Sequential</option>
+                    <option value="parallel">Parallel</option>
+                  </select>
+                </label>
+                <label className="field">
+                  <span>Delay after each launch (ms)</span>
+                  <input type="number" min="0" step="100" value={workspaceForm.launchDelayMs ?? 500} onChange={(event) => setWorkspaceForm({ ...workspaceForm, launchDelayMs: Number(event.target.value) })} />
+                </label>
+              </div>
+              <div className="workspace-resource-editor">
+                <div className="resource-editor-heading">
+                  <div>
+                    <p className="eyebrow">Launch resources</p>
+                    <h3>{workspaceResources.length} selected</h3>
+                  </div>
+                </div>
+                <div className="application-picker">
+                  {applications.map((application) => (
+                    <button
+                      type="button"
+                      key={application.id}
+                      onClick={() => addApplicationResource(application.id)}
+                      disabled={workspaceResources.some((resource) => resource.applicationId === application.id)}
+                    >
+                      <AppWindow size={14} />
+                      <span>{application.name}</span>
+                      <Plus size={13} />
+                    </button>
+                  ))}
+                </div>
+                <div className="resource-order-list">
+                  {workspaceResources.length === 0 ? (
+                    <div className="resource-empty">Add applications from the library above.</div>
+                  ) : workspaceResources.map((resource, index) => (
+                    <article className="resource-order-row" key={`${resource.applicationId}-${index}`}>
+                      <GripVertical size={15} />
+                      <div>
+                        <strong>{resource.name}</strong>
+                        <span>{resource.groupName}</span>
+                      </div>
+                      <input
+                        value={resource.groupName ?? 'Applications'}
+                        aria-label={`Group for ${resource.name}`}
+                        onChange={(event) => setWorkspaceResources((current) => current.map((item, itemIndex) =>
+                          itemIndex === index ? { ...item, groupName: event.target.value } : item))}
+                      />
+                      <button className="icon-button" type="button" title="Move up" disabled={index === 0} onClick={() => moveWorkspaceResource(index, -1)}>↑</button>
+                      <button className="icon-button" type="button" title="Move down" disabled={index === workspaceResources.length - 1} onClick={() => moveWorkspaceResource(index, 1)}>↓</button>
+                      <button className="icon-button" type="button" title="Remove" onClick={() => removeWorkspaceResource(index)}><X size={14} /></button>
+                    </article>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="dialog-actions">
+              <button className="secondary-button" type="button" onClick={() => setShowWorkspaceDialog(false)}>Cancel</button>
+              <button className="primary-button" type="button" onClick={saveWorkspace} disabled={!workspaceForm.name.trim()}>
+                {editingWorkspace ? 'Save workspace' : 'Create workspace'}
               </button>
             </div>
           </section>

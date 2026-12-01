@@ -22,6 +22,67 @@ interface WorkspaceBuddyApi {
     pickFolder: () => Promise<string | null>
     launch: (id: number) => Promise<{ success: boolean; message: string }>
   }
+  workspaces: {
+    list: () => Promise<WorkspaceRecord[]>
+    create: (input: WorkspaceInput) => Promise<WorkspaceRecord>
+    update: (id: number, input: WorkspaceInput) => Promise<WorkspaceRecord>
+    remove: (id: number) => Promise<void>
+    setFavorite: (id: number, favorite: boolean) => Promise<WorkspaceRecord>
+    replaceResources: (id: number, resources: WorkspaceResourceInput[]) => Promise<WorkspaceRecord>
+    launch: (id: number) => Promise<{ success: boolean; message: string; launched: number; failed: number }>
+  }
+}
+
+interface WorkspaceResource {
+  id: number
+  applicationId: number | null
+  kind: 'application' | 'website' | 'file' | 'folder' | 'script'
+  name: string
+  pathOrUrl: string | null
+  groupName: string
+  position: number
+  launchDelayMs: number
+  arguments: string
+  workingDirectory: string | null
+  isAvailable: boolean
+}
+
+interface WorkspaceResourceInput {
+  applicationId?: number
+  kind: WorkspaceResource['kind']
+  name: string
+  pathOrUrl?: string
+  groupName?: string
+  position: number
+  launchDelayMs?: number
+  arguments?: string
+  workingDirectory?: string
+}
+
+interface WorkspaceRecord {
+  id: number
+  name: string
+  description: string
+  color: string
+  category: string
+  tags: string
+  favorite: boolean
+  launchMode: 'sequential' | 'parallel'
+  launchDelayMs: number
+  createdAt: string
+  updatedAt: string
+  resources: WorkspaceResource[]
+}
+
+interface WorkspaceInput {
+  name: string
+  description?: string
+  color?: string
+  category?: string
+  tags?: string
+  favorite?: boolean
+  launchMode?: 'sequential' | 'parallel'
+  launchDelayMs?: number
 }
 
 interface ApplicationRecord {

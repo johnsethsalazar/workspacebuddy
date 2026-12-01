@@ -49,6 +49,46 @@ export interface ApplicationInput {
   iconDataUrl?: string | null
 }
 
+export interface WorkspaceResource {
+  id: number
+  applicationId: number | null
+  kind: 'application' | 'website' | 'file' | 'folder' | 'script'
+  name: string
+  pathOrUrl: string | null
+  groupName: string
+  position: number
+  launchDelayMs: number
+  arguments: string
+  workingDirectory: string | null
+  isAvailable: boolean
+}
+
+export interface WorkspaceRecord {
+  id: number
+  name: string
+  description: string
+  color: string
+  category: string
+  tags: string
+  favorite: boolean
+  launchMode: 'sequential' | 'parallel'
+  launchDelayMs: number
+  createdAt: string
+  updatedAt: string
+  resources: WorkspaceResource[]
+}
+
+export interface WorkspaceInput {
+  name: string
+  description?: string
+  color?: string
+  category?: string
+  tags?: string
+  favorite?: boolean
+  launchMode?: 'sequential' | 'parallel'
+  launchDelayMs?: number
+}
+
 export class DatabaseService {
   private db: Database.Database
 
@@ -68,10 +108,36 @@ export class DatabaseService {
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
         color TEXT NOT NULL DEFAULT '#6366f1',
+        category TEXT NOT NULL DEFAULT 'Uncategorized',
+        tags TEXT NOT NULL DEFAULT '',
+        launch_mode TEXT NOT NULL DEFAULT 'sequential'
+          CHECK (launch_mode IN ('sequential','parallel')),
+        launch_delay_ms INTEGER NOT NULL DEFAULT 500,
         favorite INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS workspace_resources (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id INTEGER NOT NULL,
+        application_id INTEGER,
+        kind TEXT NOT NULL CHECK (
+          kind IN ('application','website','file','folder','script')
+        ),
+        name TEXT NOT NULL,
+        path_or_url TEXT,
+        group_name TEXT NOT NULL DEFAULT 'Resources',
+        position INTEGER NOT NULL DEFAULT 0,
+        launch_delay_ms INTEGER NOT NULL DEFAULT 0,
+        launch_arguments TEXT NOT NULL DEFAULT '',
+        working_directory TEXT,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+        FOREIGN KEY (application_id) REFERENCES applications(id) ON DELETE SET NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_workspace_resource_unique
+        ON workspace_resources(workspace_id, application_id, kind, path_or_url);
 
       CREATE TABLE IF NOT EXISTS applications (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -133,6 +199,18 @@ export class DatabaseService {
     }
     for (const [column, sql] of Object.entries(migrations)) {
       if (!existing.has(column)) this.db.exec(sql)
+    }
+
+    const workspaceColumns = this.db.prepare('PRAGMA table_info(workspaces)').all() as Array<{ name: string }>
+    const existingWorkspaceColumns = new Set(workspaceColumns.map((column) => column.name))
+    const workspaceMigrations: Record<string, string> = {
+      category: "ALTER TABLE workspaces ADD COLUMN category TEXT NOT NULL DEFAULT 'Uncategorized'",
+      tags: "ALTER TABLE workspaces ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
+      launch_mode: "ALTER TABLE workspaces ADD COLUMN launch_mode TEXT NOT NULL DEFAULT 'sequential'",
+      launch_delay_ms: 'ALTER TABLE workspaces ADD COLUMN launch_delay_ms INTEGER NOT NULL DEFAULT 500',
+    }
+    for (const [column, sql] of Object.entries(workspaceMigrations)) {
+      if (!existingWorkspaceColumns.has(column)) this.db.exec(sql)
     }
   }
 
@@ -307,6 +385,187 @@ export class DatabaseService {
       }
     })
     transaction()
+  }
+
+  listWorkspaces(): WorkspaceRecord[] {
+    const workspaces = this.db.prepare(`
+      SELECT id, name, description, color, category, tags, favorite,
+        launch_mode AS launchMode, launch_delay_ms AS launchDelayMs,
+        created_at AS createdAt, updated_at AS updatedAt
+      FROM workspaces
+      ORDER BY favorite DESC, updated_at DESC
+    `).all() as Array<Omit<WorkspaceRecord, 'favorite' | 'resources'> & { favorite: number }>
+
+    return workspaces.map((workspace) => ({
+      ...workspace,
+      favorite: Boolean(workspace.favorite),
+      resources: this.listWorkspaceResources(workspace.id),
+    }))
+  }
+
+  getWorkspace(id: number): WorkspaceRecord | null {
+    return this.listWorkspaces().find((workspace) => workspace.id === id) ?? null
+  }
+
+  listWorkspaceResources(workspaceId: number): WorkspaceResource[] {
+    const rows = this.db.prepare(`
+      SELECT wr.id, wr.application_id AS applicationId, wr.kind, wr.name,
+        wr.path_or_url AS pathOrUrl, wr.group_name AS groupName,
+        wr.position, wr.launch_delay_ms AS launchDelayMs,
+        wr.launch_arguments AS arguments,
+        wr.working_directory AS workingDirectory,
+        a.executable_path AS executablePath,
+        a.uri AS applicationUri
+      FROM workspace_resources wr
+      LEFT JOIN applications a ON a.id = wr.application_id
+      WHERE wr.workspace_id = ?
+      ORDER BY wr.position ASC, wr.id ASC
+    `).all(workspaceId) as Array<WorkspaceResource & { executablePath: string | null; applicationUri: string | null }>
+
+    return rows.map((row) => ({
+      id: row.id,
+      applicationId: row.applicationId,
+      kind: row.kind,
+      name: row.name,
+      pathOrUrl: row.pathOrUrl,
+      groupName: row.groupName,
+      position: row.position,
+      launchDelayMs: row.launchDelayMs,
+      arguments: row.arguments,
+      workingDirectory: row.workingDirectory,
+      isAvailable: row.kind === 'application'
+        ? Boolean(row.executablePath ? fs.existsSync(row.executablePath) : row.applicationUri)
+        : row.kind === 'website'
+          ? Boolean(row.pathOrUrl && /^https?:\/\//i.test(row.pathOrUrl))
+          : Boolean(row.pathOrUrl && fs.existsSync(row.pathOrUrl)),
+    }))
+  }
+
+  upsertWorkspace(input: WorkspaceInput): WorkspaceRecord {
+    if (!input.name.trim()) throw new Error('Workspace name is required')
+    const now = new Date().toISOString()
+    const result = this.db.prepare(`
+      INSERT INTO workspaces (
+        name, description, color, category, tags, favorite,
+        launch_mode, launch_delay_ms, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      input.name.trim(),
+      input.description?.trim() || '',
+      input.color?.trim() || '#6366f1',
+      input.category?.trim() || 'Uncategorized',
+      input.tags?.trim() || '',
+      input.favorite ? 1 : 0,
+      input.launchMode || 'sequential',
+      Number.isInteger(input.launchDelayMs) ? Math.max(0, input.launchDelayMs!) : 500,
+      now,
+      now,
+    )
+    return this.getWorkspace(Number(result.lastInsertRowid))!
+  }
+
+  updateWorkspace(id: number, input: WorkspaceInput): WorkspaceRecord {
+    if (!input.name.trim()) throw new Error('Workspace name is required')
+    const now = new Date().toISOString()
+    this.db.prepare(`
+      UPDATE workspaces SET
+        name = ?, description = ?, color = ?, category = ?, tags = ?, favorite = ?,
+        launch_mode = ?, launch_delay_ms = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      input.name.trim(),
+      input.description?.trim() || '',
+      input.color?.trim() || '#6366f1',
+      input.category?.trim() || 'Uncategorized',
+      input.tags?.trim() || '',
+      input.favorite ? 1 : 0,
+      input.launchMode || 'sequential',
+      Number.isInteger(input.launchDelayMs) ? Math.max(0, input.launchDelayMs!) : 500,
+      now,
+      id,
+    )
+    const workspace = this.getWorkspace(id)
+    if (!workspace) throw new Error('Workspace not found')
+    return workspace
+  }
+
+  removeWorkspace(id: number) {
+    const result = this.db.prepare('DELETE FROM workspaces WHERE id = ?').run(id)
+    if (result.changes === 0) throw new Error('Workspace not found')
+  }
+
+  setWorkspaceFavorite(id: number, favorite: boolean): WorkspaceRecord {
+    this.db.prepare('UPDATE workspaces SET favorite = ?, updated_at = ? WHERE id = ?')
+      .run(favorite ? 1 : 0, new Date().toISOString(), id)
+    const workspace = this.getWorkspace(id)
+    if (!workspace) throw new Error('Workspace not found')
+    return workspace
+  }
+
+  replaceWorkspaceResources(
+    workspaceId: number,
+    resources: Array<{
+      applicationId?: number
+      kind: WorkspaceResource['kind']
+      name: string
+      pathOrUrl?: string
+      groupName?: string
+      position: number
+      launchDelayMs?: number
+      arguments?: string
+      workingDirectory?: string
+    }>,
+  ): WorkspaceRecord {
+    const workspace = this.getWorkspace(workspaceId)
+    if (!workspace) throw new Error('Workspace not found')
+
+    const transaction = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM workspace_resources WHERE workspace_id = ?').run(workspaceId)
+      const insert = this.db.prepare(`
+        INSERT INTO workspace_resources (
+          workspace_id, application_id, kind, name, path_or_url, group_name,
+          position, launch_delay_ms, launch_arguments, working_directory
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      resources.forEach((resource, index) => {
+        insert.run(
+          workspaceId,
+          resource.applicationId ?? null,
+          resource.kind,
+          resource.name,
+          resource.pathOrUrl?.trim() || null,
+          resource.groupName?.trim() || 'Resources',
+          Number.isInteger(resource.position) ? resource.position : index,
+          Math.max(0, resource.launchDelayMs || 0),
+          resource.arguments?.trim() || '',
+          resource.workingDirectory?.trim() || null,
+        )
+      })
+      this.db.prepare('UPDATE workspaces SET updated_at = ? WHERE id = ?')
+        .run(new Date().toISOString(), workspaceId)
+    })
+    transaction()
+    return this.getWorkspace(workspaceId)!
+  }
+
+  recordWorkspaceLaunch(id: number, status: 'success' | 'failed', errorMessage?: string) {
+    const launchedAt = new Date().toISOString()
+    this.db.prepare(`
+      INSERT INTO launch_history (resource_type, resource_id, status, launched_at, error_message)
+      VALUES ('workspace', ?, ?, ?, ?)
+    `).run(id, status, launchedAt, errorMessage || null)
+  }
+
+  recordLaunchHistory(
+    resourceType: 'application' | 'workspace',
+    resourceId: number | null,
+    status: 'success' | 'failed',
+    errorMessage?: string,
+  ) {
+    this.db.prepare(`
+      INSERT INTO launch_history (resource_type, resource_id, status, launched_at, error_message)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(resourceType, resourceId, status, new Date().toISOString(), errorMessage || null)
   }
 
   close() {

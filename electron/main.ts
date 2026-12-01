@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
-import { DatabaseService } from './database'
+import { DatabaseService, WorkspaceResource } from './database'
 import { discoverApplications } from './application-discovery'
 
 let mainWindow: BrowserWindow | null = null
@@ -177,6 +177,152 @@ app.whenReady().then(() => {
       const message = error instanceof Error ? error.message : 'Launch failed'
       database?.recordLaunch(application.id, 'failed', message)
       return { success: false, message }
+    }
+  })
+
+  ipcMain.handle('workspaces:list', (event) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    return database?.listWorkspaces() ?? []
+  })
+
+  ipcMain.handle('workspaces:create', (event, input: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (!input || typeof input !== 'object') throw new Error('Invalid workspace input')
+    return database?.upsertWorkspace(input as Parameters<DatabaseService['upsertWorkspace']>[0])
+  })
+
+  ipcMain.handle('workspaces:update', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid workspace input')
+    const value = payload as { id: number; input: Parameters<DatabaseService['updateWorkspace']>[1] }
+    if (!Number.isInteger(value.id) || value.id < 1) throw new Error('Invalid workspace ID')
+    return database?.updateWorkspace(value.id, value.input)
+  })
+
+  ipcMain.handle('workspaces:remove', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    const value = payload as { id: number }
+    if (!Number.isInteger(value.id) || value.id < 1) throw new Error('Invalid workspace ID')
+    database?.removeWorkspace(value.id)
+  })
+
+  ipcMain.handle('workspaces:favorite', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    const value = payload as { id: number; favorite: boolean }
+    if (!Number.isInteger(value.id) || typeof value.favorite !== 'boolean') {
+      throw new Error('Invalid workspace favorite request')
+    }
+    return database?.setWorkspaceFavorite(value.id, value.favorite)
+  })
+
+  ipcMain.handle('workspaces:resources', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid workspace resource input')
+    const value = payload as {
+      id: number
+      resources: Parameters<DatabaseService['replaceWorkspaceResources']>[1]
+    }
+    if (!Number.isInteger(value.id) || value.id < 1 || !Array.isArray(value.resources)) {
+      throw new Error('Invalid workspace resources')
+    }
+    return database?.replaceWorkspaceResources(value.id, value.resources)
+  })
+
+  ipcMain.handle('workspaces:launch', async (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    const value = payload as { id: number }
+    if (!Number.isInteger(value?.id) || value.id < 1) throw new Error('Invalid workspace ID')
+    const workspace = database?.getWorkspace(value.id)
+    if (!workspace) throw new Error('Workspace not found')
+
+    let launched = 0
+    let failed = 0
+    const launchResource = async (resource: WorkspaceResource) => {
+      try {
+        if (resource.applicationId) {
+          const application = database?.getApplication(resource.applicationId)
+          if (!application) throw new Error('Application is no longer in the library')
+          if (!application.isAvailable) throw new Error('Application path is unavailable')
+          if (application.executablePath) {
+            if (/\.ps1$/i.test(application.executablePath)) {
+              throw new Error('PowerShell scripts require explicit approval')
+            }
+            const args = application.arguments
+              ? application.arguments.match(/(?:[^\s"]+|"[^"]*")+/g)?.map((arg) => arg.replace(/^"|"$/g, '')) ?? []
+              : []
+            await new Promise<void>((resolve, reject) => {
+              const child = spawn(application.executablePath!, args, {
+                cwd: application.workingDirectory && fs.existsSync(application.workingDirectory)
+                  ? application.workingDirectory
+                  : undefined,
+                detached: true,
+                stdio: 'ignore',
+                windowsHide: false,
+              })
+              child.once('error', reject)
+              child.once('spawn', () => {
+                child.unref()
+                resolve()
+              })
+            })
+            database?.recordLaunch(application.id, 'success')
+          } else if (application.uri) {
+            if (!/^[a-z][a-z0-9+.-]*:/i.test(application.uri)) {
+              throw new Error('Application URI is invalid')
+            }
+            await shell.openExternal(application.uri)
+            database?.recordLaunch(application.id, 'success')
+          } else {
+            throw new Error('Application has no launch target')
+          }
+        } else if (resource.kind === 'website') {
+          if (!resource.pathOrUrl || !/^https?:\/\//i.test(resource.pathOrUrl)) {
+            throw new Error('Website URL is invalid')
+          }
+          await shell.openExternal(resource.pathOrUrl)
+        } else if (resource.pathOrUrl) {
+          if (!fs.existsSync(resource.pathOrUrl)) throw new Error('File or folder is unavailable')
+          await shell.openPath(resource.pathOrUrl)
+        } else {
+          throw new Error('Resource has no launch target')
+        }
+        launched += 1
+        return
+      } catch (error) {
+        failed += 1
+        const message = error instanceof Error ? error.message : 'Launch failed'
+        database?.recordLaunchHistory('application', resource.applicationId, 'failed', message)
+      }
+    }
+
+    const availableResources = workspace.resources.filter((resource) => resource.isAvailable)
+    if (workspace.launchMode === 'parallel') {
+      await Promise.all(availableResources.map((resource) => launchResource(resource)))
+    } else {
+      for (const resource of availableResources) {
+        await launchResource(resource)
+        if (workspace.launchDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, workspace.launchDelayMs))
+        }
+        if (resource.launchDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, resource.launchDelayMs))
+        }
+      }
+    }
+
+    failed += workspace.resources.length - availableResources.length
+    database?.recordWorkspaceLaunch(
+      workspace.id,
+      failed === 0 ? 'success' : 'failed',
+      failed > 0 ? `${failed} resource(s) could not be launched` : undefined,
+    )
+    return {
+      success: failed === 0,
+      launched,
+      failed,
+      message: failed === 0
+        ? `${workspace.name} launched ${launched} resource(s)`
+        : `${workspace.name}: ${launched} launched, ${failed} failed`,
     }
   })
 

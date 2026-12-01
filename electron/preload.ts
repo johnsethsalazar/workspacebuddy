@@ -22,6 +22,67 @@ export interface ElectronApi {
     pickFolder: () => Promise<string | null>
     launch: (id: number) => Promise<{ success: boolean; message: string }>
   }
+  workspaces: {
+    list: () => Promise<WorkspaceRecord[]>
+    create: (input: WorkspaceInput) => Promise<WorkspaceRecord>
+    update: (id: number, input: WorkspaceInput) => Promise<WorkspaceRecord>
+    remove: (id: number) => Promise<void>
+    setFavorite: (id: number, favorite: boolean) => Promise<WorkspaceRecord>
+    replaceResources: (id: number, resources: WorkspaceResourceInput[]) => Promise<WorkspaceRecord>
+    launch: (id: number) => Promise<{ success: boolean; message: string; launched: number; failed: number }>
+  }
+}
+
+export interface WorkspaceResource {
+  id: number
+  applicationId: number | null
+  kind: 'application' | 'website' | 'file' | 'folder' | 'script'
+  name: string
+  pathOrUrl: string | null
+  groupName: string
+  position: number
+  launchDelayMs: number
+  arguments: string
+  workingDirectory: string | null
+  isAvailable: boolean
+}
+
+export interface WorkspaceResourceInput {
+  applicationId?: number
+  kind: WorkspaceResource['kind']
+  name: string
+  pathOrUrl?: string
+  groupName?: string
+  position: number
+  launchDelayMs?: number
+  arguments?: string
+  workingDirectory?: string
+}
+
+export interface WorkspaceRecord {
+  id: number
+  name: string
+  description: string
+  color: string
+  category: string
+  tags: string
+  favorite: boolean
+  launchMode: 'sequential' | 'parallel'
+  launchDelayMs: number
+  createdAt: string
+  updatedAt: string
+  resources: WorkspaceResource[]
+}
+
+export interface WorkspaceInput {
+  name: string
+  description?: string
+  color?: string
+  category?: string
+  tags?: string
+  favorite?: boolean
+  launchMode?: 'sequential' | 'parallel'
+  launchDelayMs?: number
 }
 
 export interface ApplicationRecord {
@@ -73,6 +134,15 @@ const api: ElectronApi = {
     pickExecutable: () => ipcRenderer.invoke('applications:pick-executable'),
     pickFolder: () => ipcRenderer.invoke('applications:pick-folder'),
     launch: (id) => ipcRenderer.invoke('applications:launch', { id }),
+  },
+  workspaces: {
+    list: () => ipcRenderer.invoke('workspaces:list'),
+    create: (input) => ipcRenderer.invoke('workspaces:create', input),
+    update: (id, input) => ipcRenderer.invoke('workspaces:update', { id, input }),
+    remove: (id) => ipcRenderer.invoke('workspaces:remove', { id }),
+    setFavorite: (id, favorite) => ipcRenderer.invoke('workspaces:favorite', { id, favorite }),
+    replaceResources: (id, resources) => ipcRenderer.invoke('workspaces:resources', { id, resources }),
+    launch: (id) => ipcRenderer.invoke('workspaces:launch', { id }),
   },
 }
 
