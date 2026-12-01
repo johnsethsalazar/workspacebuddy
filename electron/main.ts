@@ -520,6 +520,7 @@ app.whenReady().then(() => {
         name: string
         executablePath: string
         windowTitle: string
+        iconDataUrl?: string | null
       }>
     }
     if (!value.name.trim()) throw new Error('Workspace name is required')
@@ -527,9 +528,19 @@ app.whenReady().then(() => {
       throw new Error('No open applications to save')
     }
 
+    const uniqueApplications = new Map<string, (typeof value.applications)[number]>()
+    value.applications.forEach((openApplication) => {
+      if (!openApplication.executablePath?.trim()) return
+      const executablePath = openApplication.executablePath.trim()
+      if (!fs.existsSync(executablePath)) return
+      const key = path.normalize(executablePath).toLowerCase()
+      if (!uniqueApplications.has(key)) uniqueApplications.set(key, openApplication)
+    })
+    if (uniqueApplications.size === 0) throw new Error('No valid executable paths were available')
+
     const workspace = database?.upsertWorkspace({
       name: value.name.trim(),
-      description: `Saved from ${value.applications.length} currently open application window(s).`,
+      description: `Saved from ${value.applications.length} currently open window(s) across ${uniqueApplications.size} application(s).`,
       category: 'Captured Session',
       color: '#6366f1',
       tags: 'Captured, Open Applications',
@@ -540,9 +551,8 @@ app.whenReady().then(() => {
     if (!workspace) throw new Error('Unable to create workspace')
 
     const resources: Parameters<DatabaseService['replaceWorkspaceResources']>[1] = []
-    value.applications.forEach((openApplication, index) => {
-      if (!openApplication.name?.trim() || !openApplication.executablePath?.trim()) return
-      if (!fs.existsSync(openApplication.executablePath)) return
+    Array.from(uniqueApplications.values()).forEach((openApplication, index) => {
+      if (!openApplication.name?.trim()) return
       const application = database?.upsertApplication({
         name: openApplication.name.trim(),
         executablePath: openApplication.executablePath.trim(),
@@ -552,6 +562,7 @@ app.whenReady().then(() => {
         tags: 'Open Applications',
         source: 'open-session',
         favorite: false,
+        iconDataUrl: openApplication.iconDataUrl ?? null,
       })
       if (application) {
         resources.push({

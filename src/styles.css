@@ -1007,6 +1007,11 @@ h2 {
   color: #82b2f3;
   background: rgba(76, 139, 210, 0.12);
 }
+.open-app-icon img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
 .open-app-card h3,
 .open-app-card p {
   overflow: hidden;

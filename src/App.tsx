@@ -852,7 +852,12 @@ export default function App() {
       const workspace = await window.workspaceBuddy.openApps.saveWorkspace(name, openApplications)
       setWorkspaces((current) => [workspace, ...current.filter((item) => item.id !== workspace.id)])
       setDashboard(await window.workspaceBuddy.getDashboard())
-      setToast(`Saved ${openApplications.length} open application(s) as ${workspace.name}`)
+      const applicationCount = new Set(
+        openApplications
+          .map((application) => application.executablePath.toLowerCase())
+          .filter(Boolean),
+      ).size
+      setToast(`Saved ${applicationCount} application(s) from ${openApplications.length} open window(s) as ${workspace.name}`)
     } catch (error) {
       setToast(error instanceof Error ? error.message : 'Unable to save open session')
     }
@@ -1274,8 +1279,12 @@ export default function App() {
             ) : (
               <div className="open-apps-grid">
                 {openApplications.map((application) => (
-                  <article className="open-app-card" key={`${application.executablePath}-${application.processId}`}>
-                    <div className="open-app-icon"><AppWindow size={18} /></div>
+                  <article className="open-app-card" key={application.windowHandle}>
+                    <div className="open-app-icon">
+                      {application.iconDataUrl
+                        ? <img src={application.iconDataUrl} alt="" />
+                        : <AppWindow size={18} />}
+                    </div>
                     <div>
                       <h3>{application.name}</h3>
                       <p title={application.windowTitle}>{application.windowTitle}</p>

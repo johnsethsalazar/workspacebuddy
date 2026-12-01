@@ -10,47 +10,64 @@ import {
 } from './validation'
 
 describe('open application snapshots', () => {
-  it('normalizes process output, excludes the current process, and deduplicates apps', () => {
+  it('keeps taskbar windows distinct even when they share an executable and process', () => {
     expect(normalizeOpenApplications([
       {
-        ProcessName: 'chrome',
-        Path: 'C:\\Apps\\Chrome\\chrome.exe',
-        MainWindowTitle: 'First window',
-        Id: 20,
+        Name: 'Google Chrome',
+        ExecutablePath: 'C:\\Apps\\Chrome\\chrome.exe',
+        WindowTitle: 'First window',
+        ProcessId: 20,
+        WindowHandle: '1001',
+        IconDataUrl: 'data:image/png;base64,abc',
       },
       {
-        ProcessName: 'chrome',
-        Path: 'C:\\Apps\\Chrome\\chrome.exe',
-        MainWindowTitle: 'Second window',
-        Id: 21,
+        Name: 'Google Chrome',
+        ExecutablePath: 'C:\\Apps\\Chrome\\chrome.exe',
+        WindowTitle: 'Second window',
+        ProcessId: 20,
+        WindowHandle: '1002',
       },
       {
-        ProcessName: 'WorkspaceBuddy',
-        Path: 'C:\\Apps\\WorkspaceBuddy.exe',
-        MainWindowTitle: 'Workspace Buddy',
-        Id: 10,
+        Name: 'WorkSpace Buddy',
+        ExecutablePath: 'C:\\Apps\\WorkspaceBuddy.exe',
+        WindowTitle: 'WorkSpace Buddy',
+        ProcessId: 10,
+        WindowHandle: '1003',
       },
     ], 10)).toEqual([
       {
-        name: 'chrome',
+        name: 'Google Chrome',
         executablePath: 'C:\\Apps\\Chrome\\chrome.exe',
         windowTitle: 'First window',
         processId: 20,
+        windowHandle: '1001',
+        iconDataUrl: 'data:image/png;base64,abc',
+      },
+      {
+        name: 'Google Chrome',
+        executablePath: 'C:\\Apps\\Chrome\\chrome.exe',
+        windowTitle: 'Second window',
+        processId: 20,
+        windowHandle: '1002',
+        iconDataUrl: null,
       },
     ])
   })
 
-  it('keeps applications with inaccessible paths and uses a title fallback', () => {
+  it('uses a display-name fallback when a window has no title', () => {
     expect(normalizeOpenApplications({
       Name: 'SomeApp',
       WindowTitle: '',
       ProcessId: 20,
+      WindowHandle: '2001',
     }, 10)).toEqual([
       {
         name: 'SomeApp',
         executablePath: '',
         windowTitle: 'SomeApp',
         processId: 20,
+        windowHandle: '2001',
+        iconDataUrl: null,
       },
     ])
   })

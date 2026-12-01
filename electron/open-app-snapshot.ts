@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process'
-import path from 'node:path'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
@@ -9,21 +8,26 @@ export interface OpenApplication {
   executablePath: string
   windowTitle: string
   processId: number
+  windowHandle: string
+  iconDataUrl: string | null
 }
 
-type PowerShellApplication = {
+type PowerShellWindow = {
   Name?: unknown
   ProcessName?: unknown
+  DisplayName?: unknown
   ExecutablePath?: unknown
   Path?: unknown
   WindowTitle?: unknown
-  MainWindowTitle?: unknown
   ProcessId?: unknown
-  Id?: unknown
+  WindowHandle?: unknown
+  IconDataUrl?: unknown
   name?: unknown
   executablePath?: unknown
   windowTitle?: unknown
   processId?: unknown
+  windowHandle?: unknown
+  iconDataUrl?: unknown
 }
 
 export function normalizeOpenApplications(
@@ -31,15 +35,17 @@ export function normalizeOpenApplications(
   currentProcessId = process.pid,
 ): OpenApplication[] {
   const rows = Array.isArray(output) ? output : output ? [output] : []
-  const deduplicated = new Map<string, OpenApplication>()
+  const windows: OpenApplication[] = []
 
-  for (const value of rows) {
+  for (const [index, value] of rows.entries()) {
     if (!value || typeof value !== 'object') continue
-    const row = value as PowerShellApplication
-    const nameValue = row.Name ?? row.ProcessName ?? row.name
+    const row = value as PowerShellWindow
+    const nameValue = row.Name ?? row.DisplayName ?? row.ProcessName ?? row.name
     const pathValue = row.ExecutablePath ?? row.Path ?? row.executablePath
-    const titleValue = row.WindowTitle ?? row.MainWindowTitle ?? row.windowTitle
-    const pidValue = row.ProcessId ?? row.Id ?? row.processId
+    const titleValue = row.WindowTitle ?? row.windowTitle
+    const pidValue = row.ProcessId ?? row.processId
+    const handleValue = row.WindowHandle ?? row.windowHandle
+    const iconValue = row.IconDataUrl ?? row.iconDataUrl
     const name = typeof nameValue === 'string' ? nameValue.trim() : ''
     const executablePath = typeof pathValue === 'string' ? pathValue.trim() : ''
     const windowTitle = typeof titleValue === 'string' ? titleValue.trim() : ''
@@ -47,40 +53,291 @@ export function normalizeOpenApplications(
 
     if (!name || !Number.isInteger(processId) || processId === currentProcessId) continue
 
-    const key = executablePath
-      ? path.normalize(executablePath).toLowerCase()
-      : name.toLowerCase()
-    if (!deduplicated.has(key)) {
-      deduplicated.set(key, {
-        name,
-        executablePath,
-        windowTitle: windowTitle || name,
-        processId,
-      })
-    }
+    windows.push({
+      name,
+      executablePath,
+      windowTitle: windowTitle || name,
+      processId,
+      windowHandle: typeof handleValue === 'string' || typeof handleValue === 'number'
+        ? String(handleValue)
+        : String(index),
+      iconDataUrl: typeof iconValue === 'string' && iconValue.startsWith('data:image/')
+        ? iconValue
+        : null,
+    })
   }
 
-  return [...deduplicated.values()].sort((a, b) =>
-    a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
+  return windows.sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+      || a.windowTitle.localeCompare(b.windowTitle, undefined, { sensitivity: 'base' }),
   )
 }
 
 export async function captureOpenApplications(): Promise<OpenApplication[]> {
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    '$processes = Get-Process -ErrorAction Stop',
-    '$apps = foreach ($process in $processes) {',
-    '  if ($process.MainWindowHandle -ne 0 -and $process.MainWindowTitle) {',
-    '    [PSCustomObject]@{',
-    '      Name = $process.ProcessName',
-    '      ExecutablePath = $process.Path',
-    '      WindowTitle = $process.MainWindowTitle',
-    '      ProcessId = $process.Id',
-    '    }',
-    '  }',
-    '}',
-    '$apps | ConvertTo-Json -Compress',
-  ].join('\n')
+  const script = `
+$ErrorActionPreference = 'Stop'
+$excludedProcessId = ${process.pid}
+$csharp = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public sealed class WorkspaceBuddyWindow {
+    public string WindowHandle { get; set; }
+    public int ProcessId { get; set; }
+    public string WindowTitle { get; set; }
+    public long IconHandle { get; set; }
+    public bool AppWindow { get; set; }
+}
+
+public static class WorkspaceBuddyTaskbarWindows {
+    private const int GWL_EXSTYLE = -20;
+    private const int GW_OWNER = 4;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_APPWINDOW = 0x00040000;
+    private const uint WM_GETICON = 0x007F;
+    private const uint ICON_SMALL2 = 2;
+    private const uint ICON_BIG = 0;
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
+
+    private delegate bool EnumWindowsProc(IntPtr window, IntPtr parameter);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr parameter);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, StringBuilder text, int maxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextLength(IntPtr window);
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(
+        IntPtr window, int attribute, out int value, int size);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", SetLastError = true)]
+    private static extern IntPtr SendMessageTimeout(
+        IntPtr window, uint message, IntPtr wParam, IntPtr lParam,
+        uint flags, uint timeout, out IntPtr result);
+
+    private static long GetWindowIcon(IntPtr window) {
+        IntPtr result;
+        if (SendMessageTimeout(window, WM_GETICON, new IntPtr(ICON_SMALL2),
+            IntPtr.Zero, SMTO_ABORTIFHUNG, 200, out result) != IntPtr.Zero &&
+            result != IntPtr.Zero) {
+            return result.ToInt64();
+        }
+        if (SendMessageTimeout(window, WM_GETICON, new IntPtr(ICON_BIG),
+            IntPtr.Zero, SMTO_ABORTIFHUNG, 200, out result) != IntPtr.Zero) {
+            return result.ToInt64();
+        }
+        return 0;
+    }
+
+    public static WorkspaceBuddyWindow[] Enumerate(int excludedProcessId) {
+        var windows = new List<WorkspaceBuddyWindow>();
+        EnumWindows(delegate(IntPtr window, IntPtr parameter) {
+            if (!IsWindowVisible(window)) return true;
+
+            int extendedStyle = GetWindowLong(window, GWL_EXSTYLE);
+            bool appWindow = (extendedStyle & WS_EX_APPWINDOW) != 0;
+            bool toolWindow = (extendedStyle & WS_EX_TOOLWINDOW) != 0;
+            bool hasOwner = GetWindow(window, GW_OWNER) != IntPtr.Zero;
+            if (!appWindow && (toolWindow || hasOwner)) return true;
+
+            int cloaked;
+            if (DwmGetWindowAttribute(window, 14, out cloaked, sizeof(int)) == 0 &&
+                cloaked != 0) return true;
+
+            uint processId;
+            GetWindowThreadProcessId(window, out processId);
+            if (processId == 0 || processId == excludedProcessId) return true;
+
+            int titleLength = GetWindowTextLength(window);
+            var title = new StringBuilder(Math.Max(titleLength + 1, 2));
+            GetWindowText(window, title, title.Capacity);
+            windows.Add(new WorkspaceBuddyWindow {
+                WindowHandle = window.ToInt64().ToString(),
+                ProcessId = (int)processId,
+                WindowTitle = title.ToString(),
+                IconHandle = GetWindowIcon(window),
+                AppWindow = appWindow
+            });
+            return true;
+        }, IntPtr.Zero);
+        return windows.ToArray();
+    }
+}
+'@
+Add-Type -TypeDefinition $csharp -ErrorAction Stop
+Add-Type -AssemblyName System.Drawing
+$startApps = @(Get-StartApps -ErrorAction SilentlyContinue)
+$appxPackages = @(Get-AppxPackage -ErrorAction SilentlyContinue)
+$uwpCache = @{}
+
+function Convert-IconToDataUrl($icon) {
+  if ($null -eq $icon) { return $null }
+  $bitmap = $null
+  $stream = $null
+  try {
+    $bitmap = $icon.ToBitmap()
+    $stream = New-Object System.IO.MemoryStream
+    $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
+    return 'data:image/png;base64,' + [Convert]::ToBase64String($stream.ToArray())
+  } catch {
+    return $null
+  } finally {
+    if ($bitmap) { $bitmap.Dispose() }
+    if ($stream) { $stream.Dispose() }
+  }
+}
+
+$iconCache = @{}
+$apps = @(
+  foreach ($window in [WorkspaceBuddyTaskbarWindows]::Enumerate($excludedProcessId)) {
+    $process = Get-Process -Id $window.ProcessId -ErrorAction SilentlyContinue
+    if (!$process) { continue }
+    if ($process.ProcessName -in @(
+      'TextInputHost',
+      'ShellExperienceHost',
+      'StartMenuExperienceHost',
+      'SearchHost',
+      'SearchApp',
+      'Widgets',
+      'LockApp'
+    )) { continue }
+    if (!$window.WindowTitle.Trim() -and !$window.AppWindow) { continue }
+
+    $executablePath = $process.Path
+    $name = $process.ProcessName
+    if ($executablePath) {
+      $version = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($executablePath)
+      if ($version.ProductName) {
+        $name = $version.ProductName
+      } elseif ($version.FileDescription) {
+        $name = $version.FileDescription
+      }
+    }
+    if ($process.ProcessName -eq 'ApplicationFrameHost' -and $window.WindowTitle) {
+      $name = $window.WindowTitle
+    } elseif ($process.ProcessName -eq 'explorer' -and $window.WindowTitle) {
+      $name = 'File Explorer'
+    }
+
+    $uwpIconDataUrl = $null
+    if ($process.ProcessName -eq 'ApplicationFrameHost' -and $window.WindowTitle) {
+      $startApp = $startApps | Where-Object { $_.Name -eq $window.WindowTitle } | Select-Object -First 1
+      if ($startApp -and $startApp.AppID) {
+        $appId = $startApp.AppID
+        if (!$uwpCache.ContainsKey($appId)) {
+          $metadata = [PSCustomObject]@{ Name = $startApp.Name; IconDataUrl = $null }
+          $identity = $appId -split '!', 2
+          if ($identity.Length -eq 2) {
+            $package = $appxPackages | Where-Object {
+              $_.PackageFamilyName -eq $identity[0]
+            } | Select-Object -First 1
+            if ($package) {
+              try {
+                [xml]$manifest = Get-Content -LiteralPath (
+                  Join-Path $package.InstallLocation 'AppxManifest.xml'
+                ) -Raw
+                $application = $manifest.SelectNodes('//*[local-name()="Application"]') |
+                  Where-Object { $_.GetAttribute('Id') -eq $identity[1] } |
+                  Select-Object -First 1
+                $visualElements = $application.SelectSingleNode('./*[local-name()="VisualElements"]')
+                if ($visualElements) {
+                  $logo = $visualElements.GetAttribute('Square44x44Logo')
+                  if (!$logo) { $logo = $visualElements.GetAttribute('Square150x150Logo') }
+                  if ($logo) {
+                    $logoPath = Join-Path $package.InstallLocation $logo
+                    $logoBase = [System.IO.Path]::Combine(
+                      [System.IO.Path]::GetDirectoryName($logoPath),
+                      [System.IO.Path]::GetFileNameWithoutExtension($logoPath)
+                    )
+                    $logoCandidates = @(
+                      $logoPath,
+                      ($logoBase + '.scale-200.png'),
+                      ($logoBase + '.scale-150.png'),
+                      ($logoBase + '.scale-125.png'),
+                      ($logoBase + '.scale-100.png'),
+                      ($logoBase + '.targetsize-48.png'),
+                      ($logoBase + '.targetsize-32.png'),
+                      ($logoBase + '.targetsize-16.png')
+                    )
+                    $resolvedLogo = $logoCandidates |
+                      Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+                      Select-Object -First 1
+                    if ($resolvedLogo) {
+                      $bytes = [System.IO.File]::ReadAllBytes($resolvedLogo)
+                      $metadata.IconDataUrl = 'data:image/png;base64,' +
+                        [Convert]::ToBase64String($bytes)
+                    }
+                  }
+                }
+              } catch {
+                $metadata.IconDataUrl = $null
+              }
+            }
+          }
+          $uwpCache[$appId] = $metadata
+        }
+        $uwpMetadata = $uwpCache[$appId]
+        if ($uwpMetadata.Name) { $name = $uwpMetadata.Name }
+        $uwpIconDataUrl = $uwpMetadata.IconDataUrl
+      }
+    }
+
+    $iconCacheKey = if ($uwpIconDataUrl) {
+      'app:' + $startApp.AppID
+    } elseif ($window.IconHandle) {
+      'window:' + $window.IconHandle
+    } else {
+      'path:' + $executablePath
+    }
+    if (!$iconCache.ContainsKey($iconCacheKey)) {
+      $iconDataUrl = $null
+      if ($uwpIconDataUrl) {
+        $iconDataUrl = $uwpIconDataUrl
+      } elseif ($window.IconHandle) {
+        $windowIcon = [System.Drawing.Icon]::FromHandle([IntPtr]([Int64]$window.IconHandle))
+        $iconDataUrl = Convert-IconToDataUrl $windowIcon
+      }
+      if (!$iconDataUrl -and $executablePath) {
+        $fileIcon = [System.Drawing.Icon]::ExtractAssociatedIcon($executablePath)
+        $iconDataUrl = Convert-IconToDataUrl $fileIcon
+        if ($fileIcon) { $fileIcon.Dispose() }
+      }
+      $iconCache[$iconCacheKey] = $iconDataUrl
+    }
+
+    [PSCustomObject]@{
+      Name = $name
+      ExecutablePath = $executablePath
+      WindowTitle = $window.WindowTitle
+      ProcessId = $window.ProcessId
+      WindowHandle = $window.WindowHandle
+      IconDataUrl = $iconCache[$iconCacheKey]
+      ProcessName = $process.ProcessName
+    }
+  }
+)
+$regularWindowTitles = @{}
+foreach ($app in $apps) {
+  if ($app.ProcessName -ne 'ApplicationFrameHost' -and $app.WindowTitle) {
+    $regularWindowTitles[$app.WindowTitle.Trim().ToLowerInvariant()] = $true
+  }
+}
+$apps = @($apps | Where-Object {
+  $_.ProcessName -ne 'ApplicationFrameHost' -or
+    !$regularWindowTitles.ContainsKey($_.WindowTitle.Trim().ToLowerInvariant())
+})
+ConvertTo-Json -InputObject $apps -Compress -Depth 3
+`
 
   try {
     const { stdout } = await execFileAsync('powershell.exe', [
@@ -90,13 +347,13 @@ export async function captureOpenApplications(): Promise<OpenApplication[]> {
       'Bypass',
       '-Command',
       script,
-    ], { windowsHide: true, timeout: 15_000, maxBuffer: 1024 * 1024 })
+    ], { windowsHide: true, timeout: 20_000, maxBuffer: 8 * 1024 * 1024 })
 
     const trimmed = stdout.trim()
     if (!trimmed) return []
     return normalizeOpenApplications(JSON.parse(trimmed))
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
-    throw new Error(`Unable to capture open applications: ${detail}`)
+    throw new Error(`Unable to capture taskbar applications: ${detail}`)
   }
 }

@@ -87,6 +87,8 @@ export interface OpenApplication {
   executablePath: string
   windowTitle: string
   processId: number
+  windowHandle: string
+  iconDataUrl: string | null
 }
 
 export interface WorkspaceSchedule {
