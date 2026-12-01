@@ -326,6 +326,92 @@ app.whenReady().then(() => {
     }
   })
 
+  ipcMain.handle('resources:list', (event) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    return database?.listResources() ?? []
+  })
+
+  ipcMain.handle('resources:create', (event, input: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (!input || typeof input !== 'object') throw new Error('Invalid resource input')
+    return database?.upsertResource(input as Parameters<DatabaseService['upsertResource']>[0])
+  })
+
+  ipcMain.handle('resources:update', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid resource input')
+    const value = payload as { id: number; input: Parameters<DatabaseService['updateResource']>[1] }
+    if (!Number.isInteger(value.id) || value.id < 1) throw new Error('Invalid resource ID')
+    return database?.updateResource(value.id, value.input)
+  })
+
+  ipcMain.handle('resources:remove', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    const value = payload as { id: number }
+    if (!Number.isInteger(value.id) || value.id < 1) throw new Error('Invalid resource ID')
+    database?.removeResource(value.id)
+  })
+
+  ipcMain.handle('resources:favorite', (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    const value = payload as { id: number; favorite: boolean }
+    if (!Number.isInteger(value.id) || typeof value.favorite !== 'boolean') {
+      throw new Error('Invalid resource favorite request')
+    }
+    return database?.setResourceFavorite(value.id, value.favorite)
+  })
+
+  ipcMain.handle('resources:pick-file', async (event) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (!mainWindow) throw new Error('Application window is unavailable')
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select file or document',
+      properties: ['openFile'],
+    })
+    return result.canceled ? null : result.filePaths[0]
+  })
+
+  ipcMain.handle('resources:pick-folder', async (event) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (!mainWindow) throw new Error('Application window is unavailable')
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select folder',
+      properties: ['openDirectory'],
+    })
+    return result.canceled ? null : result.filePaths[0]
+  })
+
+  ipcMain.handle('resources:launch', async (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    const value = payload as { id: number }
+    if (!Number.isInteger(value?.id) || value.id < 1) throw new Error('Invalid resource ID')
+    const resource = database?.listResources().find((item) => item.id === value.id)
+    if (!resource) throw new Error('Resource not found')
+
+    try {
+      if (resource.kind === 'website') {
+        if (!/^https?:\/\//i.test(resource.pathOrUrl)) {
+          throw new Error('Website URL must use HTTP or HTTPS')
+        }
+        await shell.openExternal(resource.pathOrUrl)
+      } else {
+        if (!fs.existsSync(resource.pathOrUrl)) {
+          throw new Error('Saved path is no longer available')
+        }
+        if (resource.kind === 'script' && /\.ps1$/i.test(resource.pathOrUrl)) {
+          throw new Error('PowerShell scripts require explicit approval')
+        }
+        await shell.openPath(resource.pathOrUrl)
+      }
+      database?.recordLaunchHistory('application', null, 'success')
+      return { success: true, message: `${resource.name} opened` }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to open resource'
+      database?.recordLaunchHistory('application', null, 'failed', message)
+      return { success: false, message }
+    }
+  })
+
   createWindow()
 
   app.on('activate', () => {

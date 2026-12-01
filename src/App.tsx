@@ -22,6 +22,8 @@ import {
   Play,
   GripVertical,
   X,
+  FileText,
+  Link2,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -63,6 +65,88 @@ function formatDate(date: Date) {
     month: 'long',
     day: 'numeric',
   }).format(date)
+}
+
+interface ResourceLibraryProps {
+  resources: SavedResource[]
+  onAdd: () => void
+  onEdit: (resource: SavedResource) => void
+  onFavorite: (resource: SavedResource) => void
+  onRemove: (resource: SavedResource) => void
+  onLaunch: (resource: SavedResource) => void
+}
+
+function ResourceLibrary({
+  resources,
+  onAdd,
+  onEdit,
+  onFavorite,
+  onRemove,
+  onLaunch,
+}: ResourceLibraryProps) {
+  return (
+    <section>
+      <div className="welcome">
+        <div>
+          <p className="eyebrow">Saved locations</p>
+          <h1>All Resources</h1>
+        </div>
+        <button className="primary-button" type="button" onClick={onAdd}>
+          <Plus size={17} />
+          Add resource
+        </button>
+      </div>
+      {resources.length === 0 ? (
+        <div className="empty-state library-empty">
+          <div className="empty-icon"><FolderClosed size={24} /></div>
+          <h3>No saved resources</h3>
+          <p>Add a website, document, folder, or script to your local library.</p>
+          <button className="secondary-button" type="button" onClick={onAdd}>
+            <Plus size={16} />
+            Add resource
+          </button>
+        </div>
+      ) : (
+        <div className="resource-library-list">
+          {resources.map((resource) => {
+            const ResourceIcon = resource.kind === 'website'
+              ? Link2
+              : resource.kind === 'folder'
+                ? FolderClosed
+                : FileText
+            return (
+              <article className="resource-library-row" key={resource.id}>
+                <div className="resource-kind-icon"><ResourceIcon size={18} /></div>
+                <div className="resource-library-info">
+                  <div className="application-title">
+                    <h3>{resource.name}</h3>
+                    {!resource.isAvailable && <span className="unavailable">Unavailable</span>}
+                    {resource.favorite && <Heart size={12} fill="currentColor" />}
+                  </div>
+                  <p title={resource.pathOrUrl}>{resource.pathOrUrl}</p>
+                </div>
+                <div className="application-meta">
+                  <span>{resource.category}</span>
+                  <strong>{resource.kind}</strong>
+                </div>
+                <button className="icon-button favorite-button" type="button" title="Favorite" onClick={() => onFavorite(resource)}>
+                  <Heart size={16} fill={resource.favorite ? 'currentColor' : 'none'} />
+                </button>
+                <button className="launch-button" type="button" onClick={() => onLaunch(resource)} disabled={!resource.isAvailable}>
+                  <ExternalLink size={14} />
+                  Open
+                </button>
+                <div className="row-actions">
+                  <button className="icon-button" type="button" title="Edit resource" onClick={() => onEdit(resource)}><Pencil size={15} /></button>
+                  <button className="icon-button" type="button" title="Remove resource" onClick={() => onRemove(resource)}><Trash2 size={15} /></button>
+                </div>
+              </article>
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
 }
 
 interface WorkspaceLibraryProps {
@@ -246,6 +330,17 @@ export default function App() {
   const [showWorkspaceDialog, setShowWorkspaceDialog] = useState(false)
   const [editingWorkspace, setEditingWorkspace] = useState<WorkspaceRecord | null>(null)
   const [workspaceResources, setWorkspaceResources] = useState<WorkspaceResourceInput[]>([])
+  const [resources, setResources] = useState<SavedResource[]>([])
+  const [showResourceDialog, setShowResourceDialog] = useState(false)
+  const [editingResource, setEditingResource] = useState<SavedResource | null>(null)
+  const [resourceForm, setResourceForm] = useState<SavedResourceInput>({
+    name: '',
+    kind: 'website',
+    pathOrUrl: '',
+    description: '',
+    category: 'Uncategorized',
+    tags: '',
+  })
   const [workspaceForm, setWorkspaceForm] = useState<WorkspaceInput>({
     name: '',
     description: '',
@@ -273,6 +368,7 @@ export default function App() {
     void window.workspaceBuddy.getPlatform().then(setPlatform)
     void window.workspaceBuddy.applications.list().then(setApplications)
     void window.workspaceBuddy.workspaces.list().then(setWorkspaces)
+    void window.workspaceBuddy.resources.list().then(setResources)
   }, [])
 
   useEffect(() => {
@@ -493,6 +589,104 @@ export default function App() {
       .map((resource, position) => ({ ...resource, position })))
   }
 
+  function openResourceEditor(resource?: SavedResource) {
+    if (resource) {
+      setEditingResource(resource)
+      setResourceForm({
+        name: resource.name,
+        kind: resource.kind,
+        pathOrUrl: resource.pathOrUrl,
+        description: resource.description,
+        category: resource.category,
+        tags: resource.tags,
+        favorite: resource.favorite,
+        browser: resource.browser,
+      })
+    } else {
+      setEditingResource(null)
+      setResourceForm({
+        name: '',
+        kind: 'website',
+        pathOrUrl: '',
+        description: '',
+        category: 'Uncategorized',
+        tags: '',
+      })
+    }
+    setShowResourceDialog(true)
+  }
+
+  async function pickResourceFile() {
+    const selected = await window.workspaceBuddy.resources.pickFile()
+    if (!selected) return
+    const name = selected.split(/[\\\\/]/).pop()?.replace(/\.[^.]+$/, '') || 'Document'
+    setResourceForm((current) => ({
+      ...current,
+      kind: current.kind === 'website' ? 'file' : current.kind,
+      pathOrUrl: selected,
+      name: current.name || name,
+    }))
+  }
+
+  async function pickResourceFolder() {
+    const selected = await window.workspaceBuddy.resources.pickFolder()
+    if (!selected) return
+    const name = selected.split(/[\\\\/]/).pop() || 'Folder'
+    setResourceForm((current) => ({
+      ...current,
+      kind: 'folder',
+      pathOrUrl: selected,
+      name: current.name || name,
+    }))
+  }
+
+  async function saveResource() {
+    try {
+      const duplicate = resources.find((resource) =>
+        resource.id !== editingResource?.id &&
+        resource.kind === resourceForm.kind &&
+        resource.pathOrUrl.trim().toLowerCase() === resourceForm.pathOrUrl.trim().toLowerCase(),
+      )
+      if (duplicate) {
+        setToast(`Duplicate detected: ${duplicate.name}`)
+        return
+      }
+
+      let saved: SavedResource
+      if (editingResource) {
+        saved = await window.workspaceBuddy.resources.update(editingResource.id, resourceForm)
+        setResources((current) => current.map((resource) => resource.id === saved.id ? saved : resource))
+      } else {
+        saved = await window.workspaceBuddy.resources.create(resourceForm)
+        setResources((current) => [saved, ...current])
+      }
+      setDashboard(await window.workspaceBuddy.getDashboard())
+      setShowResourceDialog(false)
+      setEditingResource(null)
+      setToast(editingResource ? 'Resource updated' : 'Resource added')
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : 'Unable to save resource')
+    }
+  }
+
+  async function toggleResourceFavorite(resource: SavedResource) {
+    const updated = await window.workspaceBuddy.resources.setFavorite(resource.id, !resource.favorite)
+    setResources((current) => current.map((item) => item.id === updated.id ? updated : item))
+  }
+
+  async function removeResource(resource: SavedResource) {
+    await window.workspaceBuddy.resources.remove(resource.id)
+    setResources((current) => current.filter((item) => item.id !== resource.id))
+    setDashboard(await window.workspaceBuddy.getDashboard())
+    setToast(`${resource.name} removed`)
+  }
+
+  async function launchResource(resource: SavedResource) {
+    const result = await window.workspaceBuddy.resources.launch(resource.id)
+    setToast(result.message)
+    setDashboard(await window.workspaceBuddy.getDashboard())
+  }
+
   const filteredApplications = applications.filter((application) => {
     const query = search.toLowerCase()
     return `${application.name} ${application.publisher ?? ''} ${application.category} ${application.tags}`
@@ -578,6 +772,20 @@ export default function App() {
               onFavorite={toggleWorkspaceFavorite}
               onRemove={removeWorkspace}
               onLaunch={launchWorkspace}
+            />
+          ) : activePage === 'All Resources' ? (
+            <ResourceLibrary
+              resources={resources.filter((resource) => {
+                const query = search.toLowerCase()
+                return `${resource.name} ${resource.pathOrUrl} ${resource.category} ${resource.tags}`
+                  .toLowerCase()
+                  .includes(query)
+              })}
+              onAdd={() => openResourceEditor()}
+              onEdit={openResourceEditor}
+              onFavorite={toggleResourceFavorite}
+              onRemove={removeResource}
+              onLaunch={launchResource}
             />
           ) : (
           <>
@@ -806,6 +1014,79 @@ export default function App() {
               <button className="secondary-button" type="button" onClick={() => setShowWorkspaceDialog(false)}>Cancel</button>
               <button className="primary-button" type="button" onClick={saveWorkspace} disabled={!workspaceForm.name.trim()}>
                 {editingWorkspace ? 'Save workspace' : 'Create workspace'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+      {showResourceDialog && (
+        <div className="dialog-backdrop" role="presentation">
+          <section className="dialog" role="dialog" aria-modal="true" aria-label={editingResource ? 'Edit resource' : 'Add resource'}>
+            <div className="dialog-header">
+              <div>
+                <p className="eyebrow">{editingResource ? 'Resource details' : 'Add to library'}</p>
+                <h2>{editingResource ? 'Edit resource' : 'Add resource'}</h2>
+              </div>
+              <button className="icon-button" type="button" onClick={() => setShowResourceDialog(false)}>×</button>
+            </div>
+            <div className="form-grid">
+              <label className="field field-wide">
+                <span>Name</span>
+                <input value={resourceForm.name} onChange={(event) => setResourceForm({ ...resourceForm, name: event.target.value })} />
+              </label>
+              <label className="field">
+                <span>Resource type</span>
+                <select value={resourceForm.kind} onChange={(event) => setResourceForm({ ...resourceForm, kind: event.target.value as SavedResource['kind'] })}>
+                  <option value="website">Website</option>
+                  <option value="file">File</option>
+                  <option value="folder">Folder</option>
+                  <option value="script">Script</option>
+                  <option value="other">Other</option>
+                </select>
+              </label>
+              <label className="field">
+                <span>Category</span>
+                <input value={resourceForm.category ?? ''} onChange={(event) => setResourceForm({ ...resourceForm, category: event.target.value })} />
+              </label>
+              <label className="field field-wide">
+                <span>URL or local path</span>
+                <div className="input-action resource-path-action">
+                  <input value={resourceForm.pathOrUrl} onChange={(event) => setResourceForm({ ...resourceForm, pathOrUrl: event.target.value })} />
+                  {resourceForm.kind !== 'website' && (
+                    <button type="button" title="Browse" onClick={resourceForm.kind === 'folder' ? pickResourceFolder : pickResourceFile}>
+                      <FolderOpen size={15} />
+                    </button>
+                  )}
+                </div>
+              </label>
+              {resourceForm.kind === 'website' && (
+                <label className="field field-wide">
+                  <span>Browser preference</span>
+                  <select value={resourceForm.browser ?? 'Default browser'} onChange={(event) => setResourceForm({ ...resourceForm, browser: event.target.value })}>
+                    <option>Default browser</option>
+                    <option>Google Chrome</option>
+                    <option>Microsoft Edge</option>
+                    <option>Firefox</option>
+                  </select>
+                </label>
+              )}
+              <label className="field field-wide">
+                <span>Tags</span>
+                <input value={resourceForm.tags ?? ''} onChange={(event) => setResourceForm({ ...resourceForm, tags: event.target.value })} placeholder="Reference, Daily" />
+              </label>
+              <label className="field field-wide">
+                <span>Description</span>
+                <textarea value={resourceForm.description ?? ''} onChange={(event) => setResourceForm({ ...resourceForm, description: event.target.value })} />
+              </label>
+              <label className="check-field">
+                <input type="checkbox" checked={Boolean(resourceForm.favorite)} onChange={(event) => setResourceForm({ ...resourceForm, favorite: event.target.checked })} />
+                <span>Favorite resource</span>
+              </label>
+            </div>
+            <div className="dialog-actions">
+              <button className="secondary-button" type="button" onClick={() => setShowResourceDialog(false)}>Cancel</button>
+              <button className="primary-button" type="button" onClick={saveResource} disabled={!resourceForm.name.trim() || !resourceForm.pathOrUrl.trim()}>
+                {editingResource ? 'Save changes' : 'Add resource'}
               </button>
             </div>
           </section>

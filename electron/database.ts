@@ -89,6 +89,32 @@ export interface WorkspaceInput {
   launchDelayMs?: number
 }
 
+export interface SavedResource {
+  id: number
+  name: string
+  kind: 'website' | 'file' | 'folder' | 'script' | 'other'
+  pathOrUrl: string
+  description: string
+  category: string
+  tags: string
+  favorite: boolean
+  browser: string | null
+  isAvailable: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SavedResourceInput {
+  name: string
+  kind: SavedResource['kind']
+  pathOrUrl: string
+  description?: string
+  category?: string
+  tags?: string
+  favorite?: boolean
+  browser?: string | null
+}
+
 export class DatabaseService {
   private db: Database.Database
 
@@ -164,6 +190,10 @@ export class DatabaseService {
         name TEXT NOT NULL,
         kind TEXT NOT NULL CHECK (kind IN ('website','file','folder','script','other')),
         path_or_url TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT 'Uncategorized',
+        tags TEXT NOT NULL DEFAULT '',
+        browser TEXT,
         favorite INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -211,6 +241,18 @@ export class DatabaseService {
     }
     for (const [column, sql] of Object.entries(workspaceMigrations)) {
       if (!existingWorkspaceColumns.has(column)) this.db.exec(sql)
+    }
+
+    const resourceColumns = this.db.prepare('PRAGMA table_info(resources)').all() as Array<{ name: string }>
+    const existingResourceColumns = new Set(resourceColumns.map((column) => column.name))
+    const resourceMigrations: Record<string, string> = {
+      description: "ALTER TABLE resources ADD COLUMN description TEXT NOT NULL DEFAULT ''",
+      category: "ALTER TABLE resources ADD COLUMN category TEXT NOT NULL DEFAULT 'Uncategorized'",
+      tags: "ALTER TABLE resources ADD COLUMN tags TEXT NOT NULL DEFAULT ''",
+      browser: 'ALTER TABLE resources ADD COLUMN browser TEXT',
+    }
+    for (const [column, sql] of Object.entries(resourceMigrations)) {
+      if (!existingResourceColumns.has(column)) this.db.exec(sql)
     }
   }
 
@@ -385,6 +427,110 @@ export class DatabaseService {
       }
     })
     transaction()
+  }
+
+  listResources(): SavedResource[] {
+    const rows = this.db.prepare(`
+      SELECT id, name, kind, path_or_url AS pathOrUrl, description,
+        category, tags, browser, favorite,
+        created_at AS createdAt, updated_at AS updatedAt
+      FROM resources
+      ORDER BY favorite DESC, name COLLATE NOCASE ASC
+    `).all() as Array<Omit<SavedResource, 'favorite' | 'isAvailable'> & { favorite: number }>
+
+    return rows.map((row) => ({
+      ...row,
+      favorite: Boolean(row.favorite),
+      isAvailable: row.kind === 'website'
+        ? /^https?:\/\//i.test(row.pathOrUrl)
+        : fs.existsSync(row.pathOrUrl),
+    }))
+  }
+
+  upsertResource(input: SavedResourceInput): SavedResource {
+    if (!input.name.trim()) throw new Error('Resource name is required')
+    if (!input.pathOrUrl.trim()) throw new Error('Resource path or URL is required')
+    const now = new Date().toISOString()
+    const existing = this.db.prepare(`
+      SELECT id FROM resources WHERE kind = ? AND path_or_url = ?
+    `).get(input.kind, input.pathOrUrl.trim()) as { id: number } | undefined
+
+    if (existing) {
+      this.db.prepare(`
+        UPDATE resources SET
+          name = ?, description = ?, category = ?, tags = ?, browser = ?,
+          favorite = ?, updated_at = ?
+        WHERE id = ?
+      `).run(
+        input.name.trim(),
+        input.description?.trim() || '',
+        input.category?.trim() || 'Uncategorized',
+        input.tags?.trim() || '',
+        input.browser?.trim() || null,
+        input.favorite ? 1 : 0,
+        now,
+        existing.id,
+      )
+    } else {
+      const result = this.db.prepare(`
+        INSERT INTO resources (
+          name, kind, path_or_url, description, category, tags, browser,
+          favorite, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        input.name.trim(),
+        input.kind,
+        input.pathOrUrl.trim(),
+        input.description?.trim() || '',
+        input.category?.trim() || 'Uncategorized',
+        input.tags?.trim() || '',
+        input.browser?.trim() || null,
+        input.favorite ? 1 : 0,
+        now,
+        now,
+      )
+      return this.listResources().find((resource) => resource.id === Number(result.lastInsertRowid))!
+    }
+    return this.listResources().find((resource) => resource.id === existing.id)!
+  }
+
+  updateResource(id: number, input: SavedResourceInput): SavedResource {
+    if (!input.name.trim()) throw new Error('Resource name is required')
+    if (!input.pathOrUrl.trim()) throw new Error('Resource path or URL is required')
+    const now = new Date().toISOString()
+    this.db.prepare(`
+      UPDATE resources SET
+        name = ?, kind = ?, path_or_url = ?, description = ?, category = ?,
+        tags = ?, browser = ?, favorite = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      input.name.trim(),
+      input.kind,
+      input.pathOrUrl.trim(),
+      input.description?.trim() || '',
+      input.category?.trim() || 'Uncategorized',
+      input.tags?.trim() || '',
+      input.browser?.trim() || null,
+      input.favorite ? 1 : 0,
+      now,
+      id,
+    )
+    const resource = this.listResources().find((item) => item.id === id)
+    if (!resource) throw new Error('Resource not found')
+    return resource
+  }
+
+  setResourceFavorite(id: number, favorite: boolean): SavedResource {
+    this.db.prepare('UPDATE resources SET favorite = ?, updated_at = ? WHERE id = ?')
+      .run(favorite ? 1 : 0, new Date().toISOString(), id)
+    const resource = this.listResources().find((item) => item.id === id)
+    if (!resource) throw new Error('Resource not found')
+    return resource
+  }
+
+  removeResource(id: number) {
+    const result = this.db.prepare('DELETE FROM resources WHERE id = ?').run(id)
+    if (result.changes === 0) throw new Error('Resource not found')
   }
 
   listWorkspaces(): WorkspaceRecord[] {

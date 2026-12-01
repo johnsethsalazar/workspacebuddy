@@ -31,6 +31,42 @@ interface WorkspaceBuddyApi {
     replaceResources: (id: number, resources: WorkspaceResourceInput[]) => Promise<WorkspaceRecord>
     launch: (id: number) => Promise<{ success: boolean; message: string; launched: number; failed: number }>
   }
+  resources: {
+    list: () => Promise<SavedResource[]>
+    create: (input: SavedResourceInput) => Promise<SavedResource>
+    update: (id: number, input: SavedResourceInput) => Promise<SavedResource>
+    remove: (id: number) => Promise<void>
+    setFavorite: (id: number, favorite: boolean) => Promise<SavedResource>
+    pickFile: () => Promise<string | null>
+    pickFolder: () => Promise<string | null>
+    launch: (id: number) => Promise<{ success: boolean; message: string }>
+  }
+}
+
+interface SavedResource {
+  id: number
+  name: string
+  kind: 'website' | 'file' | 'folder' | 'script' | 'other'
+  pathOrUrl: string
+  description: string
+  category: string
+  tags: string
+  favorite: boolean
+  browser: string | null
+  isAvailable: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+interface SavedResourceInput {
+  name: string
+  kind: SavedResource['kind']
+  pathOrUrl: string
+  description?: string
+  category?: string
+  tags?: string
+  favorite?: boolean
+  browser?: string | null
 }
 
 interface WorkspaceResource {

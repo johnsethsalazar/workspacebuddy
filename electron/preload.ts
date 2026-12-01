@@ -31,6 +31,42 @@ export interface ElectronApi {
     replaceResources: (id: number, resources: WorkspaceResourceInput[]) => Promise<WorkspaceRecord>
     launch: (id: number) => Promise<{ success: boolean; message: string; launched: number; failed: number }>
   }
+  resources: {
+    list: () => Promise<SavedResource[]>
+    create: (input: SavedResourceInput) => Promise<SavedResource>
+    update: (id: number, input: SavedResourceInput) => Promise<SavedResource>
+    remove: (id: number) => Promise<void>
+    setFavorite: (id: number, favorite: boolean) => Promise<SavedResource>
+    pickFile: () => Promise<string | null>
+    pickFolder: () => Promise<string | null>
+    launch: (id: number) => Promise<{ success: boolean; message: string }>
+  }
+}
+
+export interface SavedResource {
+  id: number
+  name: string
+  kind: 'website' | 'file' | 'folder' | 'script' | 'other'
+  pathOrUrl: string
+  description: string
+  category: string
+  tags: string
+  favorite: boolean
+  browser: string | null
+  isAvailable: boolean
+  createdAt: string
+  updatedAt: string
+}
+
+export interface SavedResourceInput {
+  name: string
+  kind: SavedResource['kind']
+  pathOrUrl: string
+  description?: string
+  category?: string
+  tags?: string
+  favorite?: boolean
+  browser?: string | null
 }
 
 export interface WorkspaceResource {
@@ -143,6 +179,16 @@ const api: ElectronApi = {
     setFavorite: (id, favorite) => ipcRenderer.invoke('workspaces:favorite', { id, favorite }),
     replaceResources: (id, resources) => ipcRenderer.invoke('workspaces:resources', { id, resources }),
     launch: (id) => ipcRenderer.invoke('workspaces:launch', { id }),
+  },
+  resources: {
+    list: () => ipcRenderer.invoke('resources:list'),
+    create: (input) => ipcRenderer.invoke('resources:create', input),
+    update: (id, input) => ipcRenderer.invoke('resources:update', { id, input }),
+    remove: (id) => ipcRenderer.invoke('resources:remove', { id }),
+    setFavorite: (id, favorite) => ipcRenderer.invoke('resources:favorite', { id, favorite }),
+    pickFile: () => ipcRenderer.invoke('resources:pick-file'),
+    pickFolder: () => ipcRenderer.invoke('resources:pick-folder'),
+    launch: (id) => ipcRenderer.invoke('resources:launch', { id }),
   },
 }
 
