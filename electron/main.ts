@@ -17,9 +17,11 @@ let tray: Tray | null = null
 let scheduleTimer: NodeJS.Timeout | null = null
 
 function isValidDashboardRequest(event: Electron.IpcMainInvokeEvent) {
-  return event.senderFrame?.url.startsWith(
-    process.env.VITE_DEV_SERVER_URL ?? 'file://',
-  )
+  const senderUrl = event.senderFrame?.url ?? ''
+  if (process.env.VITE_DEV_SERVER_URL) {
+    return senderUrl.startsWith(process.env.VITE_DEV_SERVER_URL)
+  }
+  return senderUrl.startsWith('file://')
 }
 
 function createWindow() {
@@ -35,6 +37,7 @@ function createWindow() {
       height: 36,
     },
     backgroundColor: '#111318',
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -48,6 +51,23 @@ function createWindow() {
   } else {
     void mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
   }
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    void mainWindow?.loadURL(
+      'data:text/html;charset=utf-8,' +
+      encodeURIComponent(
+        `<html><body style="font-family:Segoe UI;background:#111318;color:#fff;padding:32px">
+          <h2>WorkSpace Buddy could not load</h2>
+          <p>${errorDescription}</p>
+          <small>${validatedURL} (${errorCode})</small>
+        </body></html>`,
+      ),
+    )
+  })
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show()
+  })
 
   mainWindow.on('closed', () => {
     mainWindow = null
@@ -100,6 +120,7 @@ function updateTray() {
 
 app.whenReady().then(() => {
   database = new DatabaseService()
+  app.setPath('cache', path.join(app.getPath('userData'), 'cache'))
 
   const checkScheduledWorkspaces = async () => {
     const dueSchedules = database?.getDueSchedules(new Date()) ?? []
