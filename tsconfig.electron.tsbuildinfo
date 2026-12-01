@@ -1,1 +1,1 @@
-{"root":["./electron/database.ts","./electron/main.ts","./electron/preload.ts"],"version":"5.7.2"}
+{"root":["./electron/application-discovery.ts","./electron/database.ts","./electron/main.ts","./electron/preload.ts"],"version":"5.7.2"}
