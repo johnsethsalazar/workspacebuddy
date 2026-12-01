@@ -1,1 +1,1 @@
-{"root":["./electron/application-discovery.ts","./electron/database.ts","./electron/main.ts","./electron/preload.ts","./electron/validation.test.ts","./electron/validation.ts"],"version":"5.7.2"}
+{"root":["./electron/application-discovery.ts","./electron/database.ts","./electron/main.ts","./electron/open-app-snapshot.ts","./electron/preload.ts","./electron/validation.test.ts","./electron/validation.ts"],"version":"5.7.2"}

@@ -76,6 +76,17 @@ interface WorkspaceBuddyApi {
     get: () => Promise<boolean>
     set: (enabled: boolean) => Promise<void>
   }
+  openApps: {
+    list: () => Promise<OpenApplication[]>
+    saveWorkspace: (name: string, applications: OpenApplication[]) => Promise<WorkspaceRecord>
+  }
+}
+
+interface OpenApplication {
+  name: string
+  executablePath: string
+  windowTitle: string
+  processId: number
 }
 
 interface WorkspaceSchedule {

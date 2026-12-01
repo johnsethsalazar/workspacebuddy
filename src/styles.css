@@ -978,6 +978,61 @@ h2 {
   background: #14161b;
 }
 
+.open-apps-section {
+  margin-top: 24px;
+}
+.open-apps-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.open-app-card {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  align-items: center;
+  min-height: 62px;
+  gap: 9px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(26, 29, 36, 0.82);
+}
+.open-app-icon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border-radius: 8px;
+  color: #82b2f3;
+  background: rgba(76, 139, 210, 0.12);
+}
+.open-app-card h3,
+.open-app-card p {
+  overflow: hidden;
+  margin: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.open-app-card h3 { font-size: 11.5px; }
+.open-app-card p {
+  margin-top: 3px;
+  color: #777d89;
+  font-size: 9.5px;
+}
+.open-apps-loading,
+.open-apps-empty {
+  display: grid;
+  min-height: 74px;
+  place-items: center;
+  margin-top: 12px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: #777d89;
+  background: rgba(24, 26, 32, 0.5);
+  font-size: 10.5px;
+}
+
 @media (max-width: 1050px) {
   .app-shell { grid-template-columns: 200px minmax(0, 1fr); }
   .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

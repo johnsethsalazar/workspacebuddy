@@ -357,6 +357,8 @@ export default function App() {
   const [insights, setInsights] = useState<LaunchInsights | null>(null)
   const [portableMode, setPortableMode] = useState(false)
   const [scheduleTime, setScheduleTime] = useState('08:00')
+  const [openApplications, setOpenApplications] = useState<OpenApplication[]>([])
+  const [openAppsLoading, setOpenAppsLoading] = useState(false)
   const [workspaceForm, setWorkspaceForm] = useState<WorkspaceInput>({
     name: '',
     description: '',
@@ -392,6 +394,7 @@ export default function App() {
     void window.workspaceBuddy.schedules.list().then(setSchedules)
     void window.workspaceBuddy.insights.get().then(setInsights)
     void window.workspaceBuddy.portable.get().then(setPortableMode)
+    void refreshOpenApplications()
   }, [])
 
   useEffect(() => {
@@ -827,6 +830,34 @@ export default function App() {
     setInsights(await window.workspaceBuddy.insights.get())
   }
 
+  async function refreshOpenApplications() {
+    setOpenAppsLoading(true)
+    try {
+      setOpenApplications(await window.workspaceBuddy.openApps.list())
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : 'Unable to capture open applications')
+    } finally {
+      setOpenAppsLoading(false)
+    }
+  }
+
+  async function saveOpenApplicationsAsWorkspace() {
+    if (openApplications.length === 0) {
+      setToast('No open applications found')
+      return
+    }
+    const date = new Date()
+    const name = `Open Session ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+    try {
+      const workspace = await window.workspaceBuddy.openApps.saveWorkspace(name, openApplications)
+      setWorkspaces((current) => [workspace, ...current.filter((item) => item.id !== workspace.id)])
+      setDashboard(await window.workspaceBuddy.getDashboard())
+      setToast(`Saved ${openApplications.length} open application(s) as ${workspace.name}`)
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : 'Unable to save open session')
+    }
+  }
+
   const filteredApplications = applications.filter((application) => {
     const query = search.toLowerCase()
     return `${application.name} ${application.publisher ?? ''} ${application.category} ${application.tags}`
@@ -1216,6 +1247,43 @@ export default function App() {
               <div className="stat-icon green"><Zap size={18} /></div>
               <div><span>Total launches</span><strong>{dashboard?.statistics.launches ?? 0}</strong></div>
             </article>
+          </section>
+
+          <section className="open-apps-section">
+            <div className="section-heading">
+              <div>
+                <p className="eyebrow">Current session</p>
+                <h2>Currently open applications</h2>
+              </div>
+              <div className="button-row">
+                <button className="secondary-button" type="button" onClick={() => void refreshOpenApplications()} disabled={openAppsLoading}>
+                  <RefreshCw size={15} className={openAppsLoading ? 'spinning' : ''} />
+                  Refresh
+                </button>
+                <button className="primary-button" type="button" onClick={() => void saveOpenApplicationsAsWorkspace()} disabled={openApplications.length === 0}>
+                  <Plus size={16} />
+                  Save as workspace
+                </button>
+              </div>
+            </div>
+
+            {openAppsLoading ? (
+              <div className="open-apps-loading">Scanning visible Windows applications…</div>
+            ) : openApplications.length === 0 ? (
+              <div className="open-apps-empty">No visible desktop applications found.</div>
+            ) : (
+              <div className="open-apps-grid">
+                {openApplications.map((application) => (
+                  <article className="open-app-card" key={`${application.executablePath}-${application.processId}`}>
+                    <div className="open-app-icon"><AppWindow size={18} /></div>
+                    <div>
+                      <h3>{application.name}</h3>
+                      <p title={application.windowTitle}>{application.windowTitle}</p>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
           </section>
 
           <section className="workspace-section">

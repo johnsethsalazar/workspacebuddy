@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { normalizeOpenApplications } from './open-app-snapshot'
 import {
   isValidApplicationUri,
   isValidScheduleTime,
@@ -7,6 +8,53 @@ import {
   parseLaunchArguments,
   validateBackupSnapshot,
 } from './validation'
+
+describe('open application snapshots', () => {
+  it('normalizes process output, excludes the current process, and deduplicates apps', () => {
+    expect(normalizeOpenApplications([
+      {
+        ProcessName: 'chrome',
+        Path: 'C:\\Apps\\Chrome\\chrome.exe',
+        MainWindowTitle: 'First window',
+        Id: 20,
+      },
+      {
+        ProcessName: 'chrome',
+        Path: 'C:\\Apps\\Chrome\\chrome.exe',
+        MainWindowTitle: 'Second window',
+        Id: 21,
+      },
+      {
+        ProcessName: 'WorkspaceBuddy',
+        Path: 'C:\\Apps\\WorkspaceBuddy.exe',
+        MainWindowTitle: 'Workspace Buddy',
+        Id: 10,
+      },
+    ], 10)).toEqual([
+      {
+        name: 'chrome',
+        executablePath: 'C:\\Apps\\Chrome\\chrome.exe',
+        windowTitle: 'First window',
+        processId: 20,
+      },
+    ])
+  })
+
+  it('keeps applications with inaccessible paths and uses a title fallback', () => {
+    expect(normalizeOpenApplications({
+      Name: 'SomeApp',
+      WindowTitle: '',
+      ProcessId: 20,
+    }, 10)).toEqual([
+      {
+        name: 'SomeApp',
+        executablePath: '',
+        windowTitle: 'SomeApp',
+        processId: 20,
+      },
+    ])
+  })
+})
 
 describe('launch validation', () => {
   it('accepts HTTP and HTTPS website URLs', () => {

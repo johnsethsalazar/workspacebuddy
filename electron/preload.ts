@@ -76,6 +76,17 @@ export interface ElectronApi {
     get: () => Promise<boolean>
     set: (enabled: boolean) => Promise<void>
   }
+  openApps: {
+    list: () => Promise<OpenApplication[]>
+    saveWorkspace: (name: string, applications: OpenApplication[]) => Promise<WorkspaceRecord>
+  }
+}
+
+export interface OpenApplication {
+  name: string
+  executablePath: string
+  windowTitle: string
+  processId: number
 }
 
 export interface WorkspaceSchedule {
@@ -329,6 +340,11 @@ const api: ElectronApi = {
   portable: {
     get: () => ipcRenderer.invoke('portable:get'),
     set: (enabled) => ipcRenderer.invoke('portable:set', { enabled }),
+  },
+  openApps: {
+    list: () => ipcRenderer.invoke('open-apps:list'),
+    saveWorkspace: (name, applications) =>
+      ipcRenderer.invoke('open-apps:save-workspace', { name, applications }),
   },
 }
 

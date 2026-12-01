@@ -10,6 +10,7 @@ import {
   parseLaunchArguments,
   validateBackupSnapshot,
 } from './validation'
+import { captureOpenApplications } from './open-app-snapshot'
 
 let mainWindow: BrowserWindow | null = null
 let database: DatabaseService | null = null
@@ -503,6 +504,77 @@ app.whenReady().then(() => {
       database?.recordLaunchHistory('application', null, 'failed', message)
       return { success: false, message }
     }
+  })
+
+  ipcMain.handle('open-apps:list', async (event) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    return captureOpenApplications()
+  })
+
+  ipcMain.handle('open-apps:save-workspace', async (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid snapshot input')
+    const value = payload as {
+      name: string
+      applications: Array<{
+        name: string
+        executablePath: string
+        windowTitle: string
+      }>
+    }
+    if (!value.name.trim()) throw new Error('Workspace name is required')
+    if (!Array.isArray(value.applications) || value.applications.length === 0) {
+      throw new Error('No open applications to save')
+    }
+
+    const workspace = database?.upsertWorkspace({
+      name: value.name.trim(),
+      description: `Saved from ${value.applications.length} currently open application window(s).`,
+      category: 'Captured Session',
+      color: '#6366f1',
+      tags: 'Captured, Open Applications',
+      favorite: false,
+      launchMode: 'sequential',
+      launchDelayMs: 500,
+    })
+    if (!workspace) throw new Error('Unable to create workspace')
+
+    const resources: Parameters<DatabaseService['replaceWorkspaceResources']>[1] = []
+    value.applications.forEach((openApplication, index) => {
+      if (!openApplication.name?.trim() || !openApplication.executablePath?.trim()) return
+      if (!fs.existsSync(openApplication.executablePath)) return
+      const application = database?.upsertApplication({
+        name: openApplication.name.trim(),
+        executablePath: openApplication.executablePath.trim(),
+        publisher: null,
+        description: `Previously captured window: ${openApplication.windowTitle?.trim() || 'Untitled'}`,
+        category: 'Captured Session',
+        tags: 'Open Applications',
+        source: 'open-session',
+        favorite: false,
+      })
+      if (application) {
+        resources.push({
+          applicationId: application.id,
+          kind: 'application',
+          name: application.name,
+          pathOrUrl: application.executablePath ?? undefined,
+          groupName: 'Currently Open',
+          position: index,
+          launchDelayMs: 500,
+          arguments: application.arguments,
+          workingDirectory: application.workingDirectory ?? undefined,
+        })
+      }
+    })
+
+    if (resources.length === 0) {
+      database?.removeWorkspace(workspace.id)
+      throw new Error('No valid executable paths were available')
+    }
+    const saved = database?.replaceWorkspaceResources(workspace.id, resources)
+    updateTray()
+    return saved
   })
 
   ipcMain.handle('schedules:list', (event) => {
