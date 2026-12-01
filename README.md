@@ -18,6 +18,21 @@ npm run build
 npm run package
 ```
 
+Unsigned local Windows release:
+
+```powershell
+npm run package:dir
+npm run package:unsigned
+```
+
+`package:unsigned` creates `release/WorkSpace Buddy-0.1.0-Setup.exe`.
+It is intentionally unsigned and should not be distributed as a trusted production installer.
+Production signing requires a valid code-signing certificate and signed Windows metadata.
+
+The Windows installer uses a per-user, non-elevated-first NSIS configuration and creates
+Start Menu and desktop shortcuts. Electron's local user-data directory is not deleted by
+the uninstaller, so the SQLite database should be preserved across uninstall/install flows.
+
 ## Testing
 
 ```powershell

@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "description": "A local-first Windows workspace launcher",
+  "author": "WorkSpace Buddy",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://localhost:5173 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .\"",
@@ -10,7 +11,9 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "package": "npm run build && electron-builder --win"
+    "package": "npm run build && electron-builder --win",
+    "package:dir": "npm run build && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --win --dir",
+    "package:unsigned": "npm run build && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --win"
   },
   "dependencies": {
     "better-sqlite3": "11.10.0",
@@ -38,6 +41,7 @@
   "build": {
     "appId": "com.workspacebuddy.app",
     "productName": "WorkSpace Buddy",
+    "copyright": "Copyright 2026 WorkSpace Buddy",
     "directories": {
       "output": "release"
     },
@@ -48,11 +52,20 @@
     ],
     "win": {
       "target": ["nsis"],
+      "signAndEditExecutable": false,
       "artifactName": "${productName}-${version}-Setup.${ext}"
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "allowElevation": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "WorkSpace Buddy",
+      "deleteAppDataOnUninstall": false,
+      "differentialPackage": true,
+      "displayLanguageSelector": false
     }
   }
 }
