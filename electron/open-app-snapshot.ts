@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { getWindowsPackagedApplicationId, WINDOWS_PACKAGED_APP_URI_PREFIX } from './validation'
 
 const execFileAsync = promisify(execFile)
 
 export interface OpenApplication {
   name: string
   executablePath: string
+  uri: string | null
   windowTitle: string
   processId: number
   windowHandle: string
@@ -17,6 +19,7 @@ type PowerShellWindow = {
   ProcessName?: unknown
   DisplayName?: unknown
   ExecutablePath?: unknown
+  Uri?: unknown
   Path?: unknown
   WindowTitle?: unknown
   ProcessId?: unknown
@@ -24,6 +27,7 @@ type PowerShellWindow = {
   IconDataUrl?: unknown
   name?: unknown
   executablePath?: unknown
+  uri?: unknown
   windowTitle?: unknown
   processId?: unknown
   windowHandle?: unknown
@@ -42,12 +46,18 @@ export function normalizeOpenApplications(
     const row = value as PowerShellWindow
     const nameValue = row.Name ?? row.DisplayName ?? row.ProcessName ?? row.name
     const pathValue = row.ExecutablePath ?? row.Path ?? row.executablePath
+    const uriValue = row.Uri ?? row.uri
     const titleValue = row.WindowTitle ?? row.windowTitle
     const pidValue = row.ProcessId ?? row.processId
     const handleValue = row.WindowHandle ?? row.windowHandle
     const iconValue = row.IconDataUrl ?? row.iconDataUrl
     const name = typeof nameValue === 'string' ? nameValue.trim() : ''
     const executablePath = typeof pathValue === 'string' ? pathValue.trim() : ''
+    const uriCandidate = typeof uriValue === 'string' ? uriValue.trim() : ''
+    const packagedAppId = getWindowsPackagedApplicationId(uriCandidate)
+    const uri = packagedAppId
+      ? `${WINDOWS_PACKAGED_APP_URI_PREFIX}${packagedAppId}`
+      : null
     const windowTitle = typeof titleValue === 'string' ? titleValue.trim() : ''
     const processId = typeof pidValue === 'number' ? pidValue : Number(pidValue)
 
@@ -56,6 +66,7 @@ export function normalizeOpenApplications(
     windows.push({
       name,
       executablePath,
+      uri,
       windowTitle: windowTitle || name,
       processId,
       windowHandle: typeof handleValue === 'string' || typeof handleValue === 'number'
@@ -230,10 +241,12 @@ $apps = @(
     }
 
     $uwpIconDataUrl = $null
+    $launchUri = $null
     if ($process.ProcessName -eq 'ApplicationFrameHost' -and $window.WindowTitle) {
       $startApp = $startApps | Where-Object { $_.Name -eq $window.WindowTitle } | Select-Object -First 1
-      if ($startApp -and $startApp.AppID) {
+      if ($startApp -and $startApp.AppID -match '^[a-z0-9._-]+![a-z0-9._-]+$') {
         $appId = $startApp.AppID
+        $launchUri = '${WINDOWS_PACKAGED_APP_URI_PREFIX}' + $appId
         if (!$uwpCache.ContainsKey($appId)) {
           $metadata = [PSCustomObject]@{ Name = $startApp.Name; IconDataUrl = $null }
           $identity = $appId -split '!', 2
@@ -315,9 +328,12 @@ $apps = @(
       $iconCache[$iconCacheKey] = $iconDataUrl
     }
 
+    $launchPath = $executablePath
+    if ($process.ProcessName -eq 'ApplicationFrameHost') { $launchPath = '' }
     [PSCustomObject]@{
       Name = $name
-      ExecutablePath = $executablePath
+      ExecutablePath = $launchPath
+      Uri = $launchUri
       WindowTitle = $window.WindowTitle
       ProcessId = $window.ProcessId
       WindowHandle = $window.WindowHandle

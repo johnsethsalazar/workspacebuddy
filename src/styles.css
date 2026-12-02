@@ -928,6 +928,7 @@ h2 {
 }
 .workspace-item-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 5px;
   padding: 8px 8px 0;
 }

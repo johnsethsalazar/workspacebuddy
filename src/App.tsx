@@ -31,6 +31,7 @@ import {
 import { reorderItems } from './reorder-items.ts'
 import { isUsefulApplication } from './application-filter.ts'
 import { getNextScheduleRun } from './schedule-utils.ts'
+import { getOpenApplicationChoices, getOpenApplicationIdentity } from './open-application-choices.ts'
 
 interface DashboardData {
   workspaces: Array<{ id: number; name: string; updatedAt: string }>
@@ -527,9 +528,10 @@ export default function App() {
   const [editingWorkspace, setEditingWorkspace] = useState<WorkspaceRecord | null>(null)
   const [workspaceSaving, setWorkspaceSaving] = useState(false)
   const [workspaceResources, setWorkspaceResources] = useState<WorkspaceResourceInput[]>([])
-  const [workspaceItemView, setWorkspaceItemView] = useState<'applications' | 'resources'>('applications')
+  const [workspaceItemView, setWorkspaceItemView] = useState<'applications' | 'open-apps' | 'resources'>('applications')
   const [workspaceItemSearch, setWorkspaceItemSearch] = useState('')
   const [workspaceAppScanLoading, setWorkspaceAppScanLoading] = useState(false)
+  const [workspaceOpenAppAddingKey, setWorkspaceOpenAppAddingKey] = useState<string | null>(null)
   const [draggedWorkspaceResourceIndex, setDraggedWorkspaceResourceIndex] = useState<number | null>(null)
   const [dragOverWorkspaceResourceIndex, setDragOverWorkspaceResourceIndex] = useState<number | null>(null)
   const [resources, setResources] = useState<SavedResource[]>([])
@@ -759,7 +761,7 @@ export default function App() {
   }
 
   function openWorkspaceEditor(workspace?: WorkspaceRecord) {
-    setWorkspaceItemView('applications')
+    setWorkspaceItemView('open-apps')
     setWorkspaceItemSearch('')
     setDraggedWorkspaceResourceIndex(null)
     setDragOverWorkspaceResourceIndex(null)
@@ -804,6 +806,7 @@ export default function App() {
       setWorkspaceNotes('')
     }
     setShowWorkspaceDialog(true)
+    void refreshOpenApplications()
   }
 
   async function saveWorkspace() {
@@ -855,19 +858,63 @@ export default function App() {
     setDashboard(await window.workspaceBuddy.getDashboard())
   }
 
-  function addApplicationResource(applicationId: number) {
-    const application = applications.find((item) => item.id === applicationId)
-    if (!application || workspaceResources.some((item) => item.applicationId === applicationId)) return
-    setWorkspaceResources((current) => [...current, {
-      applicationId,
+  function addApplicationRecordResource(application: ApplicationRecord, groupName = 'Applications') {
+    const resource: WorkspaceResourceInput = {
+      applicationId: application.id,
       kind: 'application',
       name: application.name,
-      groupName: 'Applications',
-      position: current.length,
+      groupName,
+      position: 0,
       launchDelayMs: 500,
       arguments: application.arguments,
       workingDirectory: application.workingDirectory ?? undefined,
-    }])
+    }
+    setWorkspaceResources((current) => {
+      if (current.some((item) => item.applicationId === application.id)) return current
+      return [...current, { ...resource, position: current.length }]
+    })
+  }
+
+  function addApplicationResource(applicationId: number) {
+    const application = applications.find((item) => item.id === applicationId)
+    if (application) addApplicationRecordResource(application)
+  }
+
+  async function addOpenApplicationResource(openApplication: OpenApplication) {
+    const identity = getOpenApplicationIdentity(openApplication)
+    const uri = openApplication.uri?.trim() || null
+    const executablePath = uri ? null : openApplication.executablePath.trim() || null
+    if (!uri && !executablePath) {
+      setToast(`${openApplication.name} has no launch target`)
+      return
+    }
+
+    setWorkspaceOpenAppAddingKey(identity)
+    try {
+      const application = applications.find((candidate) =>
+        (uri && candidate.uri?.toLowerCase() === uri.toLowerCase()) ||
+        (executablePath && candidate.executablePath?.toLowerCase() === executablePath.toLowerCase()),
+      ) ?? await window.workspaceBuddy.applications.create({
+        name: openApplication.name,
+        executablePath,
+        uri,
+        description: `Added from an open window: ${openApplication.windowTitle}`,
+        category: 'Currently Open',
+        source: 'open-session',
+        iconDataUrl: openApplication.iconDataUrl,
+      })
+
+      setApplications((current) => [
+        ...current.filter((item) => item.id !== application.id),
+        application,
+      ].sort((a, b) => a.name.localeCompare(b.name)))
+      addApplicationRecordResource(application, 'Currently Open')
+      setToast(`${application.name} added to this workspace`)
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : `Unable to add ${openApplication.name}`)
+    } finally {
+      setWorkspaceOpenAppAddingKey(null)
+    }
   }
 
   function addSavedResource(resourceId: number) {
@@ -1330,6 +1377,13 @@ export default function App() {
   const workspaceApplicationChoices = applications.filter((application) =>
     isUsefulApplication(application.name, application.source) &&
     `${application.name} ${application.publisher ?? ''} ${application.category}`
+      .toLowerCase()
+      .includes(workspaceItemQuery),
+  )
+  const openApplicationChoices = getOpenApplicationChoices(openApplications)
+    .filter((application) => isUsefulApplication(application.name, 'open-session'))
+  const workspaceOpenApplicationChoices = openApplicationChoices.filter((application) =>
+    `${application.name} ${application.windowTitle} ${application.executablePath} ${application.uri ?? ''}`
       .toLowerCase()
       .includes(workspaceItemQuery),
   )
@@ -2146,7 +2200,17 @@ export default function App() {
                         disabled={workspaceAppScanLoading}
                       >
                         <RefreshCw size={13} className={workspaceAppScanLoading ? 'spinning' : ''} />
-                        Refresh apps
+                        Scan installed apps
+                      </button>
+                    ) : workspaceItemView === 'open-apps' ? (
+                      <button
+                        className="workspace-create-resource"
+                        type="button"
+                        onClick={() => void refreshOpenApplications()}
+                        disabled={openAppsLoading}
+                      >
+                        <RefreshCw size={13} className={openAppsLoading ? 'spinning' : ''} />
+                        Refresh open apps
                       </button>
                     ) : (
                       <button
@@ -2163,8 +2227,14 @@ export default function App() {
                       <input
                         value={workspaceItemSearch}
                         onChange={(event) => setWorkspaceItemSearch(event.target.value)}
-                        placeholder="Search"
-                        aria-label="Search apps and saved resources"
+                        placeholder={
+                          workspaceItemView === 'open-apps'
+                            ? 'Search open apps'
+                            : workspaceItemView === 'applications'
+                              ? 'Search installed apps'
+                              : 'Search saved resources'
+                        }
+                        aria-label="Search launch items"
                       />
                     </label>
                   </div>
@@ -2181,6 +2251,16 @@ export default function App() {
                     Applications ({applications.filter((application) =>
                       isUsefulApplication(application.name, application.source),
                     ).length})
+                  </button>
+                  <button
+                    className={workspaceItemView === 'open-apps' ? 'active' : ''}
+                    type="button"
+                    role="tab"
+                    aria-selected={workspaceItemView === 'open-apps'}
+                    onClick={() => setWorkspaceItemView('open-apps')}
+                  >
+                    <AppWindow size={14} />
+                    Open now ({openApplicationChoices.length})
                   </button>
                   <button
                     className={workspaceItemView === 'resources' ? 'active' : ''}
@@ -2200,7 +2280,7 @@ export default function App() {
                         {workspaceAppScanLoading
                           ? 'Refreshing installed applications…'
                           : applications.length === 0
-                            ? 'No applications yet. Use Refresh apps to scan installed applications.'
+                            ? 'No applications yet. Scan installed apps to find available programs.'
                           : 'No applications match your search.'}
                       </p>
                     ) : workspaceApplicationChoices.map((application) => {
@@ -2226,6 +2306,55 @@ export default function App() {
                           </span>
                           <span className="workspace-picker-action">
                             {selected ? 'Added' : unavailable ? 'Unavailable' : <Plus size={16} />}
+                          </span>
+                        </button>
+                      )
+                    })
+                  ) : workspaceItemView === 'open-apps' ? (
+                    workspaceOpenApplicationChoices.length === 0 ? (
+                      <p className="workspace-picker-empty">
+                        {openAppsLoading
+                          ? 'Scanning currently open applications…'
+                          : workspaceItemSearch
+                            ? 'No open applications match your search.'
+                            : 'No eligible open applications found. Open an app and refresh this list.'}
+                      </p>
+                    ) : workspaceOpenApplicationChoices.map((application) => {
+                      const identity = getOpenApplicationIdentity(application)
+                      const existingApplication = applications.find((candidate) =>
+                        (application.uri && candidate.uri?.toLowerCase() === application.uri.toLowerCase()) ||
+                        (application.executablePath && candidate.executablePath?.toLowerCase() === application.executablePath.toLowerCase()),
+                      )
+                      const selected = workspaceResources.some((resource) =>
+                        (existingApplication && resource.applicationId === existingApplication.id) ||
+                        (resource.kind === 'application' &&
+                          Boolean(application.executablePath) &&
+                          resource.pathOrUrl?.toLowerCase() === application.executablePath.toLowerCase()),
+                      )
+                      const hasLaunchTarget = Boolean(application.uri || application.executablePath.trim())
+                      const isAdding = workspaceOpenAppAddingKey === identity
+
+                      return (
+                        <button
+                          className="workspace-picker-item"
+                          type="button"
+                          key={identity}
+                          onClick={() => void addOpenApplicationResource(application)}
+                          disabled={selected || !hasLaunchTarget || isAdding}
+                          title={application.windowTitle || application.executablePath || application.uri || application.name}
+                          aria-label={`Add ${application.name} to this workspace`}
+                        >
+                          <span className="workspace-item-icon">
+                            {application.iconDataUrl
+                              ? <img src={application.iconDataUrl} alt="" />
+                              : <AppWindow size={17} />}
+                          </span>
+                          <span className="workspace-picker-copy">
+                            <strong>{application.name}</strong>
+                            <small>{application.windowTitle || application.executablePath || 'Currently open'}</small>
+                          </span>
+                          <span className="workspace-picker-action">
+                            {selected ? 'Added' : isAdding ? 'Adding…' : hasLaunchTarget ? <Plus size={16} /> : 'Unavailable'}
                           </span>
                         </button>
                       )

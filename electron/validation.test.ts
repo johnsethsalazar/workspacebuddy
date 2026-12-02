@@ -39,6 +39,7 @@ describe('open application snapshots', () => {
       {
         name: 'Google Chrome',
         executablePath: 'C:\\Apps\\Chrome\\chrome.exe',
+        uri: null,
         windowTitle: 'First window',
         processId: 20,
         windowHandle: '1001',
@@ -47,6 +48,7 @@ describe('open application snapshots', () => {
       {
         name: 'Google Chrome',
         executablePath: 'C:\\Apps\\Chrome\\chrome.exe',
+        uri: null,
         windowTitle: 'Second window',
         processId: 20,
         windowHandle: '1002',
@@ -65,6 +67,7 @@ describe('open application snapshots', () => {
       {
         name: 'SomeApp',
         executablePath: '',
+        uri: null,
         windowTitle: 'SomeApp',
         processId: 20,
         windowHandle: '2001',

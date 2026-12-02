@@ -610,7 +610,8 @@ app.whenReady().then(() => {
       name: string
       applications: Array<{
         name: string
-        executablePath: string
+        executablePath?: string | null
+        uri?: string | null
         windowTitle: string
         iconDataUrl?: string | null
       }>
@@ -622,13 +623,20 @@ app.whenReady().then(() => {
 
     const uniqueApplications = new Map<string, (typeof value.applications)[number]>()
     value.applications.forEach((openApplication) => {
-      if (!openApplication.executablePath?.trim()) return
-      const executablePath = openApplication.executablePath.trim()
-      if (!fs.existsSync(executablePath)) return
-      const key = path.normalize(executablePath).toLowerCase()
+      if (!openApplication?.name?.trim()) return
+      const uri = openApplication.uri?.trim() || null
+      const packagedAppId = uri ? getWindowsPackagedApplicationId(uri) : null
+      if (uri && !packagedAppId) return
+
+      const executablePath = openApplication.executablePath?.trim() || null
+      if (!uri && (!executablePath || !fs.existsSync(executablePath))) return
+
+      const key = uri
+        ? `uri:${uri.toLowerCase()}`
+        : `path:${path.normalize(executablePath!).toLowerCase()}`
       if (!uniqueApplications.has(key)) uniqueApplications.set(key, openApplication)
     })
-    if (uniqueApplications.size === 0) throw new Error('No valid executable paths were available')
+    if (uniqueApplications.size === 0) throw new Error('No valid application launch targets were available')
 
     const workspace = database?.upsertWorkspace({
       name: value.name.trim(),
@@ -647,7 +655,8 @@ app.whenReady().then(() => {
       if (!openApplication.name?.trim()) return
       const application = database?.upsertApplication({
         name: openApplication.name.trim(),
-        executablePath: openApplication.executablePath.trim(),
+        executablePath: openApplication.uri ? null : openApplication.executablePath?.trim() || null,
+        uri: openApplication.uri?.trim() || null,
         publisher: null,
         description: `Previously captured window: ${openApplication.windowTitle?.trim() || 'Untitled'}`,
         category: 'Captured Session',
@@ -673,7 +682,7 @@ app.whenReady().then(() => {
 
     if (resources.length === 0) {
       database?.removeWorkspace(workspace.id)
-      throw new Error('No valid executable paths were available')
+      throw new Error('No valid application launch targets were available')
     }
     const saved = database?.replaceWorkspaceResources(workspace.id, resources)
     updateTray()

@@ -85,6 +85,7 @@ export interface ElectronApi {
 export interface OpenApplication {
   name: string
   executablePath: string
+  uri: string | null
   windowTitle: string
   processId: number
   windowHandle: string

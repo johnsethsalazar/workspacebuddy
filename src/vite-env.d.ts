@@ -85,6 +85,7 @@ interface WorkspaceBuddyApi {
 interface OpenApplication {
   name: string
   executablePath: string
+  uri: string | null
   windowTitle: string
   processId: number
   windowHandle: string

@@ -10,5 +10,6 @@ describe('workspace application selection', () => {
 
   it('keeps explicitly added utilities instead of filtering by their names alone', () => {
     expect(isUsefulApplication('Build SDK Helper', 'manual')).toBe(true)
+    expect(isUsefulApplication('Windows Settings', 'open-session')).toBe(true)
   })
 })
