@@ -28,6 +28,8 @@ import {
   History,
   type LucideIcon,
 } from 'lucide-react'
+import { reorderItems } from './reorder-items.ts'
+import { isUsefulApplication } from './application-filter.ts'
 
 interface DashboardData {
   workspaces: Array<{ id: number; name: string; updatedAt: string }>
@@ -336,10 +338,17 @@ export default function App() {
   const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([])
   const [showWorkspaceDialog, setShowWorkspaceDialog] = useState(false)
   const [editingWorkspace, setEditingWorkspace] = useState<WorkspaceRecord | null>(null)
+  const [workspaceSaving, setWorkspaceSaving] = useState(false)
   const [workspaceResources, setWorkspaceResources] = useState<WorkspaceResourceInput[]>([])
+  const [workspaceItemView, setWorkspaceItemView] = useState<'applications' | 'resources'>('applications')
+  const [workspaceItemSearch, setWorkspaceItemSearch] = useState('')
+  const [workspaceAppScanLoading, setWorkspaceAppScanLoading] = useState(false)
+  const [draggedWorkspaceResourceIndex, setDraggedWorkspaceResourceIndex] = useState<number | null>(null)
+  const [dragOverWorkspaceResourceIndex, setDragOverWorkspaceResourceIndex] = useState<number | null>(null)
   const [resources, setResources] = useState<SavedResource[]>([])
   const [showResourceDialog, setShowResourceDialog] = useState(false)
   const [editingResource, setEditingResource] = useState<SavedResource | null>(null)
+  const [createResourceForWorkspace, setCreateResourceForWorkspace] = useState(false)
   const [resourceForm, setResourceForm] = useState<SavedResourceInput>({
     name: '',
     kind: 'website',
@@ -398,7 +407,9 @@ export default function App() {
   useEffect(() => {
     void loadDashboard()
     void window.workspaceBuddy.getPlatform().then(setPlatform)
-    void window.workspaceBuddy.applications.list().then(setApplications)
+    void window.workspaceBuddy.applications.list()
+      .then(setApplications)
+      .catch((error: unknown) => setToast(error instanceof Error ? error.message : 'Unable to load applications'))
     void window.workspaceBuddy.workspaces.list().then(setWorkspaces)
     void window.workspaceBuddy.resources.list().then(setResources)
     void window.workspaceBuddy.productivity.history().then(setLaunchHistory)
@@ -465,6 +476,19 @@ export default function App() {
       setToast(error instanceof Error ? error.message : 'Discovery failed')
     } finally {
       setLibraryLoading(false)
+    }
+  }
+
+  async function refreshWorkspaceApplications() {
+    setWorkspaceAppScanLoading(true)
+    try {
+      setApplications(await window.workspaceBuddy.applications.discover())
+      setDashboard(await window.workspaceBuddy.getDashboard())
+      setToast('Installed applications refreshed')
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : 'Unable to refresh application list')
+    } finally {
+      setWorkspaceAppScanLoading(false)
     }
   }
 
@@ -543,6 +567,10 @@ export default function App() {
   }
 
   function openWorkspaceEditor(workspace?: WorkspaceRecord) {
+    setWorkspaceItemView('applications')
+    setWorkspaceItemSearch('')
+    setDraggedWorkspaceResourceIndex(null)
+    setDragOverWorkspaceResourceIndex(null)
     if (workspace) {
       setEditingWorkspace(workspace)
       setWorkspaceForm({
@@ -566,7 +594,9 @@ export default function App() {
         arguments: resource.arguments,
         workingDirectory: resource.workingDirectory ?? undefined,
       })))
-      void window.workspaceBuddy.productivity.getWorkspaceNotes(workspace.id).then(setWorkspaceNotes)
+      void window.workspaceBuddy.productivity.getWorkspaceNotes(workspace.id)
+        .then(setWorkspaceNotes)
+        .catch((error: unknown) => setToast(error instanceof Error ? error.message : 'Unable to load workspace notes'))
     } else {
       setEditingWorkspace(null)
       setWorkspaceForm({
@@ -585,6 +615,8 @@ export default function App() {
   }
 
   async function saveWorkspace() {
+    if (!workspaceForm.name.trim() || workspaceSaving) return
+    setWorkspaceSaving(true)
     try {
       let saved: WorkspaceRecord
       if (editingWorkspace) {
@@ -607,6 +639,8 @@ export default function App() {
       setToast(editingWorkspace ? 'Workspace updated' : 'Workspace created')
     } catch (error) {
       setToast(error instanceof Error ? error.message : 'Unable to save workspace')
+    } finally {
+      setWorkspaceSaving(false)
     }
   }
 
@@ -631,7 +665,7 @@ export default function App() {
 
   function addApplicationResource(applicationId: number) {
     const application = applications.find((item) => item.id === applicationId)
-    if (!application) return
+    if (!application || workspaceResources.some((item) => item.applicationId === applicationId)) return
     setWorkspaceResources((current) => [...current, {
       applicationId,
       kind: 'application',
@@ -644,14 +678,46 @@ export default function App() {
     }])
   }
 
-  function moveWorkspaceResource(index: number, direction: -1 | 1) {
+  function addSavedResource(resourceId: number) {
+    const resource = resources.find((item) => item.id === resourceId)
+    if (!resource || resource.kind === 'other') return
+    const resourceKind = resource.kind
+    const duplicate = workspaceResources.some((item) =>
+      item.kind === resourceKind && item.pathOrUrl?.toLowerCase() === resource.pathOrUrl.toLowerCase(),
+    )
+    if (duplicate) return
+
+    setWorkspaceResources((current) => [...current, {
+      kind: resourceKind,
+      name: resource.name,
+      pathOrUrl: resource.pathOrUrl,
+      groupName: resourceKind === 'website'
+        ? 'Websites'
+        : resourceKind === 'folder'
+          ? 'Folders'
+          : 'Files',
+      position: current.length,
+      launchDelayMs: 0,
+    }])
+  }
+
+  function reorderWorkspaceResource(sourceIndex: number, destinationIndex: number) {
     setWorkspaceResources((current) => {
-      const destination = index + direction
-      if (destination < 0 || destination >= current.length) return current
-      const reordered = [...current]
-      ;[reordered[index], reordered[destination]] = [reordered[destination], reordered[index]]
-      return reordered.map((resource, position) => ({ ...resource, position }))
+      if (
+        sourceIndex === destinationIndex ||
+        sourceIndex < 0 ||
+        destinationIndex < 0 ||
+        sourceIndex >= current.length ||
+        destinationIndex >= current.length
+      ) return current
+
+      return reorderItems(current, sourceIndex, destinationIndex)
+        .map((resource, position) => ({ ...resource, position }))
     })
+  }
+
+  function moveWorkspaceResource(index: number, direction: -1 | 1) {
+    reorderWorkspaceResource(index, index + direction)
   }
 
   function removeWorkspaceResource(index: number) {
@@ -660,7 +726,8 @@ export default function App() {
       .map((resource, position) => ({ ...resource, position })))
   }
 
-  function openResourceEditor(resource?: SavedResource) {
+  function openResourceEditor(resource?: SavedResource, addToWorkspace = false) {
+    setCreateResourceForWorkspace(addToWorkspace)
     if (resource) {
       setEditingResource(resource)
       setResourceForm({
@@ -685,6 +752,11 @@ export default function App() {
       })
     }
     setShowResourceDialog(true)
+  }
+
+  function closeResourceEditor() {
+    setShowResourceDialog(false)
+    setCreateResourceForWorkspace(false)
   }
 
   async function pickResourceFile() {
@@ -731,10 +803,26 @@ export default function App() {
         saved = await window.workspaceBuddy.resources.create(resourceForm)
         setResources((current) => [saved, ...current])
       }
+      const savedKind = saved.kind
+      if (createResourceForWorkspace && !editingResource && savedKind !== 'other') {
+        setWorkspaceResources((current) => [...current, {
+          kind: savedKind,
+          name: saved.name,
+          pathOrUrl: saved.pathOrUrl,
+          groupName: savedKind === 'website' ? 'Websites' : savedKind === 'folder' ? 'Folders' : 'Files',
+          position: current.length,
+          launchDelayMs: 0,
+        }])
+        setWorkspaceItemView('resources')
+        setWorkspaceItemSearch('')
+      }
       setDashboard(await window.workspaceBuddy.getDashboard())
       setShowResourceDialog(false)
       setEditingResource(null)
-      setToast(editingResource ? 'Resource updated' : 'Resource added')
+      setCreateResourceForWorkspace(false)
+      setToast(createResourceForWorkspace && !editingResource && savedKind !== 'other'
+        ? `${saved.name} added to this workspace`
+        : editingResource ? 'Resource updated' : 'Resource added')
     } catch (error) {
       setToast(error instanceof Error ? error.message : 'Unable to save resource')
     }
@@ -942,6 +1030,19 @@ export default function App() {
       onUnfavorite: () => void toggleResourceFavorite(resource),
     })),
   ].filter((item) => `${item.name} ${item.detail}`.toLowerCase().includes(dashboardQuery))
+  const workspaceItemQuery = workspaceItemSearch.trim().toLowerCase()
+  const workspaceApplicationChoices = applications.filter((application) =>
+    isUsefulApplication(application.name, application.source) &&
+    `${application.name} ${application.publisher ?? ''} ${application.category}`
+      .toLowerCase()
+      .includes(workspaceItemQuery),
+  )
+  const workspaceResourceChoices = resources.filter((resource) =>
+    resource.kind !== 'other' &&
+    `${resource.name} ${resource.pathOrUrl} ${resource.kind}`
+      .toLowerCase()
+      .includes(workspaceItemQuery),
+  )
 
   return (
     <div className="app-shell">
@@ -1562,19 +1663,273 @@ export default function App() {
               <div>
                 <p className="eyebrow">{editingWorkspace ? 'Workspace settings' : 'New workspace'}</p>
                 <h2>{editingWorkspace ? 'Edit workspace' : 'Create workspace'}</h2>
+                <p className="workspace-dialog-help">Choose what to open, then arrange the launch order.</p>
               </div>
               <button className="icon-button" type="button" onClick={() => setShowWorkspaceDialog(false)}>×</button>
             </div>
+            <label className="field field-wide workspace-name-field">
+              <span>Workspace name</span>
+              <input
+                autoFocus
+                placeholder="For example, Design work or Study session"
+                value={workspaceForm.name}
+                onChange={(event) => setWorkspaceForm({ ...workspaceForm, name: event.target.value })}
+              />
+            </label>
+            <label className="field field-wide workspace-description-field">
+              <span>Description <small>Optional</small></span>
+              <textarea
+                rows={2}
+                placeholder="What is this workspace for?"
+                value={workspaceForm.description ?? ''}
+                onChange={(event) => setWorkspaceForm({ ...workspaceForm, description: event.target.value })}
+              />
+            </label>
+
             <div className="workspace-editor-grid">
-              <div className="form-grid workspace-details">
-                <label className="field field-wide">
-                  <span>Name</span>
-                  <input value={workspaceForm.name} onChange={(event) => setWorkspaceForm({ ...workspaceForm, name: event.target.value })} />
-                </label>
-                <label className="field field-wide">
-                  <span>Description</span>
-                  <textarea value={workspaceForm.description ?? ''} onChange={(event) => setWorkspaceForm({ ...workspaceForm, description: event.target.value })} />
-                </label>
+              <section className="workspace-resource-editor workspace-available-items" aria-label="Add launch items">
+                <div className="resource-editor-heading">
+                  <div>
+                    <p className="eyebrow">Step 1</p>
+                    <h3>Add launch items</h3>
+                  </div>
+                  <div className="workspace-picker-tools">
+                    {workspaceItemView === 'applications' ? (
+                      <button
+                        className="workspace-create-resource"
+                        type="button"
+                        onClick={() => void refreshWorkspaceApplications()}
+                        disabled={workspaceAppScanLoading}
+                      >
+                        <RefreshCw size={13} className={workspaceAppScanLoading ? 'spinning' : ''} />
+                        Refresh apps
+                      </button>
+                    ) : (
+                      <button
+                        className="workspace-create-resource"
+                        type="button"
+                        onClick={() => openResourceEditor(undefined, true)}
+                      >
+                        <Plus size={14} />
+                        Create resource
+                      </button>
+                    )}
+                    <label className="workspace-item-search">
+                      <Search size={14} />
+                      <input
+                        value={workspaceItemSearch}
+                        onChange={(event) => setWorkspaceItemSearch(event.target.value)}
+                        placeholder="Search"
+                        aria-label="Search apps and saved resources"
+                      />
+                    </label>
+                  </div>
+                </div>
+                <div className="workspace-item-tabs" role="tablist" aria-label="Item type">
+                  <button
+                    className={workspaceItemView === 'applications' ? 'active' : ''}
+                    type="button"
+                    role="tab"
+                    aria-selected={workspaceItemView === 'applications'}
+                    onClick={() => setWorkspaceItemView('applications')}
+                  >
+                    <AppWindow size={14} />
+                    Applications ({applications.filter((application) =>
+                      isUsefulApplication(application.name, application.source),
+                    ).length})
+                  </button>
+                  <button
+                    className={workspaceItemView === 'resources' ? 'active' : ''}
+                    type="button"
+                    role="tab"
+                    aria-selected={workspaceItemView === 'resources'}
+                    onClick={() => setWorkspaceItemView('resources')}
+                  >
+                    <FolderClosed size={14} />
+                    Saved resources ({resources.filter((resource) => resource.kind !== 'other').length})
+                  </button>
+                </div>
+                <div className="application-picker">
+                  {workspaceItemView === 'applications' ? (
+                    workspaceApplicationChoices.length === 0 ? (
+                      <p className="workspace-picker-empty">
+                        {workspaceAppScanLoading
+                          ? 'Refreshing installed applications…'
+                          : applications.length === 0
+                            ? 'No applications yet. Use Refresh apps to scan installed applications.'
+                          : 'No applications match your search.'}
+                      </p>
+                    ) : workspaceApplicationChoices.map((application) => {
+                      const selected = workspaceResources.some((resource) => resource.applicationId === application.id)
+                      const unavailable = !application.isAvailable
+                      return (
+                        <button
+                          className="workspace-picker-item"
+                          type="button"
+                          key={application.id}
+                          onClick={() => addApplicationResource(application.id)}
+                          disabled={selected || unavailable}
+                          title={application.executablePath ?? application.uri ?? application.name}
+                        >
+                          <span className="workspace-item-icon">
+                            {application.iconDataUrl
+                              ? <img src={application.iconDataUrl} alt="" />
+                              : <AppWindow size={17} />}
+                          </span>
+                          <span className="workspace-picker-copy">
+                            <strong>{application.name}</strong>
+                            <small>{application.category}</small>
+                          </span>
+                          <span className="workspace-picker-action">
+                            {selected ? 'Added' : unavailable ? 'Unavailable' : <Plus size={16} />}
+                          </span>
+                        </button>
+                      )
+                    })
+                  ) : (
+                    workspaceResourceChoices.length === 0 ? (
+                      <p className="workspace-picker-empty">
+                        {resources.filter((resource) => resource.kind !== 'other').length === 0
+                          ? 'No saved resources yet. Create one here and it will be added to this workspace.'
+                          : 'No resources match your search.'}
+                      </p>
+                    ) : workspaceResourceChoices.map((resource) => {
+                      const selected = workspaceResources.some((item) =>
+                        item.kind === resource.kind && item.pathOrUrl?.toLowerCase() === resource.pathOrUrl.toLowerCase(),
+                      )
+                      const unavailable = !resource.isAvailable
+                      const ResourceIcon = resource.kind === 'website'
+                        ? Globe2
+                        : resource.kind === 'folder'
+                          ? FolderClosed
+                          : FileText
+                      return (
+                        <button
+                          className="workspace-picker-item"
+                          type="button"
+                          key={resource.id}
+                          onClick={() => addSavedResource(resource.id)}
+                          disabled={selected || unavailable}
+                          title={resource.pathOrUrl}
+                        >
+                          <span className="workspace-item-icon"><ResourceIcon size={17} /></span>
+                          <span className="workspace-picker-copy">
+                            <strong>{resource.name}</strong>
+                            <small>{resource.pathOrUrl}</small>
+                          </span>
+                          <span className="workspace-picker-action">
+                            {selected ? 'Added' : unavailable ? 'Unavailable' : <Plus size={16} />}
+                          </span>
+                        </button>
+                      )
+                    })
+                  )}
+                </div>
+              </section>
+
+              <section className="workspace-resource-editor workspace-selected-items" aria-label="Arrange launch items">
+                <div className="resource-editor-heading">
+                  <div>
+                    <p className="eyebrow">Step 2</p>
+                    <h3>Launch order ({workspaceResources.length})</h3>
+                    <span className="workspace-order-hint">Drag items to reorder, or use the arrow buttons.</span>
+                  </div>
+                </div>
+                <div className="resource-order-list">
+                  {workspaceResources.length === 0 ? (
+                    <div className="resource-empty">
+                      <Plus size={18} />
+                      <span>Choose apps or saved resources to get started.</span>
+                    </div>
+                  ) : workspaceResources.map((resource, index) => {
+                    const application = resource.applicationId
+                      ? applications.find((item) => item.id === resource.applicationId)
+                      : undefined
+                    const ResourceIcon = resource.kind === 'application'
+                      ? AppWindow
+                      : resource.kind === 'website'
+                        ? Globe2
+                        : resource.kind === 'folder'
+                          ? FolderClosed
+                          : FileText
+                    const isDragging = draggedWorkspaceResourceIndex === index
+                    const isDragTarget = dragOverWorkspaceResourceIndex === index
+                    return (
+                      <article
+                        className={`resource-order-row ${isDragging ? 'dragging' : ''} ${isDragTarget ? 'drag-target' : ''}`}
+                        key={`${resource.kind}-${resource.applicationId ?? resource.pathOrUrl}-${index}`}
+                        onDragOver={(event) => {
+                          event.preventDefault()
+                          event.dataTransfer.dropEffect = 'move'
+                          setDragOverWorkspaceResourceIndex(index)
+                        }}
+                        onDragLeave={() => setDragOverWorkspaceResourceIndex(null)}
+                        onDrop={(event) => {
+                          event.preventDefault()
+                          const transferredValue = event.dataTransfer.getData('text/plain')
+                          const transferredIndex = transferredValue ? Number(transferredValue) : Number.NaN
+                          const sourceIndex = draggedWorkspaceResourceIndex ?? (
+                            Number.isInteger(transferredIndex) ? transferredIndex : null
+                          )
+                          if (sourceIndex !== null) reorderWorkspaceResource(sourceIndex, index)
+                          setDraggedWorkspaceResourceIndex(null)
+                          setDragOverWorkspaceResourceIndex(null)
+                        }}
+                      >
+                        <button
+                          className="drag-handle"
+                          type="button"
+                          draggable
+                          aria-label={`Drag to reorder ${resource.name}`}
+                          title="Drag to reorder"
+                          onDragStart={(event) => {
+                            event.dataTransfer.effectAllowed = 'move'
+                            event.dataTransfer.setData('text/plain', String(index))
+                            setDraggedWorkspaceResourceIndex(index)
+                          }}
+                          onDragEnd={() => {
+                            setDraggedWorkspaceResourceIndex(null)
+                            setDragOverWorkspaceResourceIndex(null)
+                          }}
+                        >
+                          <GripVertical size={16} />
+                        </button>
+                        <span className="workspace-item-icon selected-item-icon">
+                          {application?.iconDataUrl
+                            ? <img src={application.iconDataUrl} alt="" />
+                            : <ResourceIcon size={17} />}
+                        </span>
+                        <div className="resource-order-details">
+                          <strong>{resource.name}</strong>
+                          <small>{application?.category ?? resource.pathOrUrl ?? resource.kind}</small>
+                        </div>
+                        <label className="resource-group-field">
+                          <span>Group</span>
+                          <input
+                            value={resource.groupName ?? ''}
+                            aria-label={`Group for ${resource.name}`}
+                            onChange={(event) => setWorkspaceResources((current) => current.map((item, itemIndex) =>
+                              itemIndex === index ? { ...item, groupName: event.target.value } : item))}
+                          />
+                        </label>
+                        <div className="resource-order-actions">
+                          <button className="icon-button" type="button" title="Move up" aria-label={`Move ${resource.name} up`} disabled={index === 0} onClick={() => moveWorkspaceResource(index, -1)}>↑</button>
+                          <button className="icon-button" type="button" title="Move down" aria-label={`Move ${resource.name} down`} disabled={index === workspaceResources.length - 1} onClick={() => moveWorkspaceResource(index, 1)}>↓</button>
+                          <button className="icon-button" type="button" title="Remove" aria-label={`Remove ${resource.name}`} onClick={() => removeWorkspaceResource(index)}><X size={14} /></button>
+                        </div>
+                      </article>
+                    )
+                  })}
+                </div>
+              </section>
+            </div>
+
+            <details className="workspace-advanced">
+              <summary>
+                <span>More options</span>
+                <small>Category, appearance, launch behavior, and notes</small>
+              </summary>
+              <div className="form-grid workspace-advanced-fields">
                 <label className="field">
                   <span>Category</span>
                   <input value={workspaceForm.category ?? ''} onChange={(event) => setWorkspaceForm({ ...workspaceForm, category: event.target.value })} />
@@ -1585,17 +1940,17 @@ export default function App() {
                 </label>
                 <label className="field field-wide">
                   <span>Tags</span>
-                  <input value={workspaceForm.tags ?? ''} onChange={(event) => setWorkspaceForm({ ...workspaceForm, tags: event.target.value })} />
+                  <input value={workspaceForm.tags ?? ''} onChange={(event) => setWorkspaceForm({ ...workspaceForm, tags: event.target.value })} placeholder="Development, Daily" />
                 </label>
                 <label className="field">
                   <span>Launch mode</span>
                   <select value={workspaceForm.launchMode} onChange={(event) => setWorkspaceForm({ ...workspaceForm, launchMode: event.target.value as 'sequential' | 'parallel' })}>
-                    <option value="sequential">Sequential</option>
-                    <option value="parallel">Parallel</option>
+                    <option value="sequential">One at a time</option>
+                    <option value="parallel">All at once</option>
                   </select>
                 </label>
                 <label className="field">
-                  <span>Delay after each launch (ms)</span>
+                  <span>Delay between items (ms)</span>
                   <input type="number" min="0" step="100" value={workspaceForm.launchDelayMs ?? 500} onChange={(event) => setWorkspaceForm({ ...workspaceForm, launchDelayMs: Number(event.target.value) })} />
                 </label>
                 <label className="field field-wide">
@@ -1603,55 +1958,11 @@ export default function App() {
                   <textarea value={workspaceNotes} onChange={(event) => setWorkspaceNotes(event.target.value)} placeholder="Setup steps, reminders, or launch notes..." />
                 </label>
               </div>
-              <div className="workspace-resource-editor">
-                <div className="resource-editor-heading">
-                  <div>
-                    <p className="eyebrow">Launch resources</p>
-                    <h3>{workspaceResources.length} selected</h3>
-                  </div>
-                </div>
-                <div className="application-picker">
-                  {applications.map((application) => (
-                    <button
-                      type="button"
-                      key={application.id}
-                      onClick={() => addApplicationResource(application.id)}
-                      disabled={workspaceResources.some((resource) => resource.applicationId === application.id)}
-                    >
-                      <AppWindow size={14} />
-                      <span>{application.name}</span>
-                      <Plus size={13} />
-                    </button>
-                  ))}
-                </div>
-                <div className="resource-order-list">
-                  {workspaceResources.length === 0 ? (
-                    <div className="resource-empty">Add applications from the library above.</div>
-                  ) : workspaceResources.map((resource, index) => (
-                    <article className="resource-order-row" key={`${resource.applicationId}-${index}`}>
-                      <GripVertical size={15} />
-                      <div>
-                        <strong>{resource.name}</strong>
-                        <span>{resource.groupName}</span>
-                      </div>
-                      <input
-                        value={resource.groupName ?? 'Applications'}
-                        aria-label={`Group for ${resource.name}`}
-                        onChange={(event) => setWorkspaceResources((current) => current.map((item, itemIndex) =>
-                          itemIndex === index ? { ...item, groupName: event.target.value } : item))}
-                      />
-                      <button className="icon-button" type="button" title="Move up" disabled={index === 0} onClick={() => moveWorkspaceResource(index, -1)}>↑</button>
-                      <button className="icon-button" type="button" title="Move down" disabled={index === workspaceResources.length - 1} onClick={() => moveWorkspaceResource(index, 1)}>↓</button>
-                      <button className="icon-button" type="button" title="Remove" onClick={() => removeWorkspaceResource(index)}><X size={14} /></button>
-                    </article>
-                  ))}
-                </div>
-              </div>
-            </div>
+            </details>
             <div className="dialog-actions">
-              <button className="secondary-button" type="button" onClick={() => setShowWorkspaceDialog(false)}>Cancel</button>
-              <button className="primary-button" type="button" onClick={saveWorkspace} disabled={!workspaceForm.name.trim()}>
-                {editingWorkspace ? 'Save workspace' : 'Create workspace'}
+              <button className="secondary-button" type="button" onClick={() => setShowWorkspaceDialog(false)} disabled={workspaceSaving}>Cancel</button>
+              <button className="primary-button" type="button" onClick={saveWorkspace} disabled={!workspaceForm.name.trim() || workspaceSaving}>
+                {workspaceSaving ? 'Saving…' : editingWorkspace ? 'Save workspace' : 'Create workspace'}
               </button>
             </div>
           </section>
@@ -1662,10 +1973,12 @@ export default function App() {
           <section className="dialog" role="dialog" aria-modal="true" aria-label={editingResource ? 'Edit resource' : 'Add resource'}>
             <div className="dialog-header">
               <div>
-                <p className="eyebrow">{editingResource ? 'Resource details' : 'Add to library'}</p>
-                <h2>{editingResource ? 'Edit resource' : 'Add resource'}</h2>
+                  <p className="eyebrow">
+                    {createResourceForWorkspace ? 'Add to this workspace' : editingResource ? 'Resource details' : 'Add to library'}
+                  </p>
+                  <h2>{editingResource ? 'Edit resource' : createResourceForWorkspace ? 'Create resource' : 'Add resource'}</h2>
               </div>
-              <button className="icon-button" type="button" onClick={() => setShowResourceDialog(false)}>×</button>
+              <button className="icon-button" type="button" onClick={closeResourceEditor}>×</button>
             </div>
             <div className="form-grid">
               <label className="field field-wide">
@@ -1679,7 +1992,7 @@ export default function App() {
                   <option value="file">File</option>
                   <option value="folder">Folder</option>
                   <option value="script">Script</option>
-                  <option value="other">Other</option>
+                  {!createResourceForWorkspace && <option value="other">Other</option>}
                 </select>
               </label>
               <label className="field">
@@ -1722,9 +2035,9 @@ export default function App() {
               </label>
             </div>
             <div className="dialog-actions">
-              <button className="secondary-button" type="button" onClick={() => setShowResourceDialog(false)}>Cancel</button>
+              <button className="secondary-button" type="button" onClick={closeResourceEditor}>Cancel</button>
               <button className="primary-button" type="button" onClick={saveResource} disabled={!resourceForm.name.trim() || !resourceForm.pathOrUrl.trim()}>
-                {editingResource ? 'Save changes' : 'Add resource'}
+                {editingResource ? 'Save changes' : createResourceForWorkspace ? 'Create and add' : 'Add resource'}
               </button>
             </div>
           </section>

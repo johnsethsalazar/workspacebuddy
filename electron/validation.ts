@@ -1,3 +1,10 @@
+export const WINDOWS_PACKAGED_APP_URI_PREFIX = 'workspacebuddy-appx:'
+
+export function getWindowsPackagedApplicationId(value: string): string | null {
+  const match = value.match(/^workspacebuddy-appx:([a-z0-9._-]+![a-z0-9._-]+)$/i)
+  return match?.[1] ?? null
+}
+
 export function isValidWebsiteUrl(value: string): boolean {
   try {
     const url = new URL(value)
@@ -8,6 +15,9 @@ export function isValidWebsiteUrl(value: string): boolean {
 }
 
 export function isValidApplicationUri(value: string): boolean {
+  if (value.startsWith(WINDOWS_PACKAGED_APP_URI_PREFIX)) {
+    return getWindowsPackagedApplicationId(value) !== null
+  }
   return /^[a-z][a-z0-9+.-]*:/i.test(value)
 }
 

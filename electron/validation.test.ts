@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { normalizeOpenApplications } from './open-app-snapshot'
 import {
+  getWindowsPackagedApplicationId,
   isValidApplicationUri,
   isValidScheduleTime,
   isValidWebsiteUrl,
@@ -89,6 +90,14 @@ describe('launch validation', () => {
     expect(isValidApplicationUri('ms-settings:')).toBe(true)
     expect(isValidApplicationUri('mailto:user@example.com')).toBe(true)
     expect(isValidApplicationUri('powershell.exe -Command whoami')).toBe(false)
+  })
+
+  it('accepts only well-formed packaged-app identities', () => {
+    const uri = 'workspacebuddy-appx:91750D7E.Slack_8she8kybcnzg4!Slack'
+    expect(isValidApplicationUri(uri)).toBe(true)
+    expect(getWindowsPackagedApplicationId(uri)).toBe('91750D7E.Slack_8she8kybcnzg4!Slack')
+    expect(isValidApplicationUri('workspacebuddy-appx:explorer.exe')).toBe(false)
+    expect(getWindowsPackagedApplicationId('workspacebuddy-appx:explorer.exe')).toBeNull()
   })
 
   it('parses quoted launch arguments', () => {

@@ -456,7 +456,8 @@ export class DatabaseService {
       UPDATE applications SET
         name = ?, executable_path = ?, uri = ?, publisher = ?, description = ?,
         category = ?, tags = ?, launch_arguments = ?, working_directory = ?,
-        favorite = ?, icon_data_url = COALESCE(?, icon_data_url), updated_at = ?
+        favorite = ?, source = 'manual',
+        icon_data_url = COALESCE(?, icon_data_url), updated_at = ?
       WHERE id = ?
     `).run(
       input.name.trim(),

@@ -2,11 +2,12 @@ import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage,
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import fs from 'node:fs'
-import { DatabaseService, WorkspaceResource } from './database'
-import { discoverApplications } from './application-discovery'
+import { ApplicationRecord, DatabaseService, WorkspaceResource } from './database'
+import { discoverApplications, discoverPackagedApplications } from './application-discovery'
 import {
   isValidApplicationUri,
   isValidWebsiteUrl,
+  getWindowsPackagedApplicationId,
   parseLaunchArguments,
   validateBackupSnapshot,
 } from './validation'
@@ -16,6 +17,85 @@ let mainWindow: BrowserWindow | null = null
 let database: DatabaseService | null = null
 let tray: Tray | null = null
 let scheduleTimer: NodeJS.Timeout | null = null
+const applicationIconCache = new Map<string, Promise<string | null>>()
+let packagedApplicationSync: Promise<void> | null = null
+
+function applicationDiscoveryKey(application: Pick<ApplicationRecord, 'executablePath' | 'uri'>) {
+  if (application.executablePath) return `path:${path.normalize(application.executablePath).toLowerCase()}`
+  if (application.uri) return `uri:${application.uri.toLowerCase()}`
+  return null
+}
+
+async function attachApplicationIcon(application: ApplicationRecord): Promise<ApplicationRecord> {
+  if (application.iconDataUrl || !application.executablePath || !fs.existsSync(application.executablePath)) {
+    return application
+  }
+
+  const cacheKey = path.normalize(application.executablePath).toLowerCase()
+  let iconPromise = applicationIconCache.get(cacheKey)
+  if (!iconPromise) {
+    iconPromise = app.getFileIcon(application.executablePath, { size: 'small' })
+      .then((icon) => icon.isEmpty() ? null : icon.toDataURL())
+      .catch((error: unknown) => {
+        console.warn(`Unable to load application icon for ${application.executablePath}`, error)
+        return null
+      })
+    applicationIconCache.set(cacheKey, iconPromise)
+  }
+
+  const iconDataUrl = await iconPromise
+  return iconDataUrl ? { ...application, iconDataUrl } : application
+}
+
+async function attachApplicationIcons(applications: ApplicationRecord[]) {
+  return Promise.all(applications.map(attachApplicationIcon))
+}
+
+async function ensurePackagedApplicationsDiscovered() {
+  if (process.platform !== 'win32' || !database) return
+  if (!packagedApplicationSync) {
+    packagedApplicationSync = discoverPackagedApplications()
+      .then((applications) => {
+        const knownUris = new Set(
+          (database?.listApplications() ?? [])
+            .map((application) => application.uri?.toLowerCase())
+            .filter((uri): uri is string => Boolean(uri)),
+        )
+        for (const application of applications) {
+          if (!application.uri || knownUris.has(application.uri.toLowerCase())) continue
+          database?.upsertApplication(application)
+          knownUris.add(application.uri.toLowerCase())
+        }
+      })
+      .catch((error: unknown) => {
+        packagedApplicationSync = null
+        console.warn('Unable to discover packaged Windows applications', error)
+        throw error
+      })
+  }
+  await packagedApplicationSync
+}
+
+async function openApplicationUri(uri: string) {
+  const appId = getWindowsPackagedApplicationId(uri)
+  if (!appId) {
+    await shell.openExternal(uri)
+    return
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn('explorer.exe', [`shell:AppsFolder\\${appId}`], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    })
+    child.once('error', reject)
+    child.once('spawn', () => {
+      child.unref()
+      resolve()
+    })
+  })
+}
 
 function isValidDashboardRequest(event: Electron.IpcMainInvokeEvent) {
   const senderUrl = event.senderFrame?.url ?? ''
@@ -161,41 +241,53 @@ app.whenReady().then(() => {
     return process.platform
   })
 
-  ipcMain.handle('applications:list', (event) => {
+  ipcMain.handle('applications:list', async (event) => {
     if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
-    return database?.listApplications() ?? []
+    await ensurePackagedApplicationsDiscovered()
+    return attachApplicationIcons(database?.listApplications() ?? [])
   })
 
   ipcMain.handle('applications:discover', async (event) => {
     if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
     const applications = await discoverApplications()
+    const knownApplications = new Set(
+      (database?.listApplications() ?? [])
+        .map(applicationDiscoveryKey)
+        .filter((key): key is string => key !== null),
+    )
     for (const application of applications) {
+      const key = applicationDiscoveryKey(application)
+      if (key && knownApplications.has(key)) continue
       database?.upsertApplication(application)
+      if (key) knownApplications.add(key)
     }
-    return database?.listApplications() ?? []
+    return attachApplicationIcons(database?.listApplications() ?? [])
   })
 
-  ipcMain.handle('applications:create', (event, input: unknown) => {
+  ipcMain.handle('applications:create', async (event, input: unknown) => {
     if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
     if (!input || typeof input !== 'object') throw new Error('Invalid application input')
-    return database?.upsertApplication(input as Parameters<DatabaseService['upsertApplication']>[0])
+    const application = database?.upsertApplication(input as Parameters<DatabaseService['upsertApplication']>[0])
+    return application ? attachApplicationIcon(application) : application
   })
 
-  ipcMain.handle('applications:update', (event, payload: unknown) => {
+  ipcMain.handle('applications:update', async (event, payload: unknown) => {
     if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
     if (!payload || typeof payload !== 'object') throw new Error('Invalid application input')
     const value = payload as { id: number; application: Parameters<DatabaseService['updateApplication']>[1] }
     if (!Number.isInteger(value.id) || value.id < 1) throw new Error('Invalid application ID')
-    return database?.updateApplication(value.id, value.application)
+    const application = database?.updateApplication(value.id, value.application)
+    return application ? attachApplicationIcon(application) : application
   })
 
-  ipcMain.handle('applications:favorite', (event, payload: unknown) => {
+  ipcMain.handle('applications:favorite', async (event, payload: unknown) => {
     if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
     const value = payload as { id: number; favorite: boolean }
     if (!Number.isInteger(value.id) || typeof value.favorite !== 'boolean') {
       throw new Error('Invalid favorite request')
     }
-    return database?.setApplicationFavorite(value.id, value.favorite)
+    const application = database?.setApplicationFavorite(value.id, value.favorite)
+    return application ? attachApplicationIcon(application) : application
   })
 
   ipcMain.handle('applications:remove', (event, payload: unknown) => {
@@ -263,7 +355,7 @@ app.whenReady().then(() => {
       } else if (application.uri) {
         const uriAllowed = isValidApplicationUri(application.uri)
         if (!uriAllowed) throw new Error('Application URI is invalid')
-        await shell.openExternal(application.uri)
+        await openApplicationUri(application.uri)
       } else {
         throw new Error('Application has no executable or URI')
       }
@@ -364,7 +456,7 @@ app.whenReady().then(() => {
             if (!isValidApplicationUri(application.uri)) {
               throw new Error('Application URI is invalid')
             }
-            await shell.openExternal(application.uri)
+            await openApplicationUri(application.uri)
             database?.recordLaunch(application.id, 'success')
           } else {
             throw new Error('Application has no launch target')
