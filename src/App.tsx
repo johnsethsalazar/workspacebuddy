@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   AppWindow,
   Boxes,
@@ -23,7 +23,6 @@ import {
   GripVertical,
   X,
   FileText,
-  Link2,
   Command,
   History,
   Pause,
@@ -41,6 +40,20 @@ interface DashboardData {
     resources: number
     launches: number
   }
+}
+
+interface FavoriteItem {
+  id: string
+  name: string
+  type: 'Workspace' | 'Application' | 'Resource'
+  detail: string
+  category: string
+  target: string
+  icon: ReactNode
+  available: boolean
+  actionLabel: 'Launch' | 'Open'
+  onOpen: () => void
+  onUnfavorite: () => void
 }
 
 const navigation: Array<{ label: string; icon: LucideIcon; active?: boolean }> = [
@@ -109,6 +122,9 @@ function formatDate(date: Date) {
 
 interface ResourceLibraryProps {
   resources: SavedResource[]
+  totalCount: number
+  search: string
+  onSearch: (value: string) => void
   onAdd: () => void
   onEdit: (resource: SavedResource) => void
   onFavorite: (resource: SavedResource) => void
@@ -118,12 +134,17 @@ interface ResourceLibraryProps {
 
 function ResourceLibrary({
   resources,
+  totalCount,
+  search,
+  onSearch,
   onAdd,
   onEdit,
   onFavorite,
   onRemove,
   onLaunch,
 }: ResourceLibraryProps) {
+  const hasSearch = Boolean(search.trim())
+
   return (
     <section>
       <div className="welcome">
@@ -136,49 +157,76 @@ function ResourceLibrary({
           Add resource
         </button>
       </div>
+      <div className="application-library-summary">
+        <span>
+          {hasSearch
+            ? `${resources.length} of ${totalCount} resources`
+            : `${totalCount} resource${totalCount === 1 ? '' : 's'}`}
+        </span>
+        {hasSearch && (
+          <button type="button" onClick={() => onSearch('')}>Clear search</button>
+        )}
+      </div>
       {resources.length === 0 ? (
         <div className="empty-state library-empty">
           <div className="empty-icon"><FolderClosed size={24} /></div>
-          <h3>No saved resources</h3>
-          <p>Add a website, document, folder, or script to your local library.</p>
-          <button className="secondary-button" type="button" onClick={onAdd}>
-            <Plus size={16} />
-            Add resource
-          </button>
+          <h3>{hasSearch ? 'No matching resources' : 'No saved resources'}</h3>
+          <p>
+            {hasSearch
+              ? 'Try another search or clear the current filter.'
+              : 'Add a website, document, folder, or script to your local library.'}
+          </p>
+          {hasSearch ? (
+            <button className="secondary-button" type="button" onClick={() => onSearch('')}>Clear search</button>
+          ) : (
+            <button className="secondary-button" type="button" onClick={onAdd}>
+              <Plus size={16} />
+              Add resource
+            </button>
+          )}
         </div>
       ) : (
-        <div className="resource-library-list">
+        <div className="resource-grid">
           {resources.map((resource) => {
             const ResourceIcon = resource.kind === 'website'
-              ? Link2
+              ? Globe2
               : resource.kind === 'folder'
                 ? FolderClosed
                 : FileText
             return (
-              <article className="resource-library-row" key={resource.id}>
-                <div className="resource-kind-icon"><ResourceIcon size={18} /></div>
-                <div className="resource-library-info">
-                  <div className="application-title">
-                    <h3>{resource.name}</h3>
-                    {!resource.isAvailable && <span className="unavailable">Unavailable</span>}
-                    {resource.favorite && <Heart size={12} fill="currentColor" />}
+              <article className="resource-card content-card content-card-interactive" key={resource.id}>
+                <div className="resource-card-header">
+                  <div className={`resource-kind-icon ${resource.kind}`}><ResourceIcon size={19} /></div>
+                  <div className="resource-card-title">
+                    <span>{resource.kind}</span>
+                    <h3 title={resource.name}>{resource.name}</h3>
                   </div>
-                  <p title={resource.pathOrUrl}>{resource.pathOrUrl}</p>
+                  <button
+                    className={`icon-button favorite-button ${resource.favorite ? 'is-favorite' : ''}`}
+                    type="button"
+                    title={resource.favorite ? 'Remove from favorites' : 'Add to favorites'}
+                    aria-label={resource.favorite ? `Remove ${resource.name} from favorites` : `Add ${resource.name} to favorites`}
+                    onClick={() => onFavorite(resource)}
+                  >
+                    <Heart size={16} fill={resource.favorite ? 'currentColor' : 'none'} />
+                  </button>
                 </div>
-                <div className="application-meta">
-                  <span>{resource.category}</span>
-                  <strong>{resource.kind}</strong>
+                <p className="resource-card-target" title={resource.pathOrUrl}>{resource.pathOrUrl}</p>
+                <div className="resource-card-meta">
+                  <span className="application-category">{resource.category || 'Uncategorized'}</span>
+                  <span className={`favorite-card-availability ${resource.isAvailable ? 'ready' : 'unavailable'}`}>
+                    {resource.isAvailable ? 'Ready' : 'Unavailable'}
+                  </span>
                 </div>
-                <button className="icon-button favorite-button" type="button" title="Favorite" onClick={() => onFavorite(resource)}>
-                  <Heart size={16} fill={resource.favorite ? 'currentColor' : 'none'} />
-                </button>
-                <button className="launch-button" type="button" onClick={() => onLaunch(resource)} disabled={!resource.isAvailable}>
-                  <ExternalLink size={14} />
-                  Open
-                </button>
-                <div className="row-actions">
-                  <button className="icon-button" type="button" title="Edit resource" onClick={() => onEdit(resource)}><Pencil size={15} /></button>
-                  <button className="icon-button" type="button" title="Remove resource" onClick={() => onRemove(resource)}><Trash2 size={15} /></button>
+                <div className="resource-card-actions">
+                  <button className="launch-button" type="button" onClick={() => onLaunch(resource)} disabled={!resource.isAvailable}>
+                    <ExternalLink size={14} />
+                    Open
+                  </button>
+                  <div className="row-actions">
+                    <button className="icon-button" type="button" title="Edit resource" aria-label={`Edit ${resource.name}`} onClick={() => onEdit(resource)}><Pencil size={15} /></button>
+                    <button className="icon-button" type="button" title="Remove resource" aria-label={`Remove ${resource.name}`} onClick={() => onRemove(resource)}><Trash2 size={15} /></button>
+                  </div>
                 </div>
               </article>
             )
@@ -191,7 +239,9 @@ function ResourceLibrary({
 
 interface WorkspaceLibraryProps {
   workspaces: WorkspaceRecord[]
-  applications: ApplicationRecord[]
+  totalCount: number
+  search: string
+  onSearch: (value: string) => void
   onCreate: () => void
   onEdit: (workspace: WorkspaceRecord) => void
   onFavorite: (workspace: WorkspaceRecord) => void
@@ -201,12 +251,17 @@ interface WorkspaceLibraryProps {
 
 function WorkspaceLibrary({
   workspaces,
+  totalCount,
+  search,
+  onSearch,
   onCreate,
   onEdit,
   onFavorite,
   onRemove,
   onLaunch,
 }: WorkspaceLibraryProps) {
+  const hasSearch = Boolean(search.trim())
+
   return (
     <section>
       <div className="welcome">
@@ -219,20 +274,38 @@ function WorkspaceLibrary({
           New workspace
         </button>
       </div>
+      <div className="application-library-summary">
+        <span>
+          {hasSearch
+            ? `${workspaces.length} of ${totalCount} workspaces`
+            : `${totalCount} workspace${totalCount === 1 ? '' : 's'}`}
+        </span>
+        {hasSearch && (
+          <button type="button" onClick={() => onSearch('')}>Clear search</button>
+        )}
+      </div>
       {workspaces.length === 0 ? (
         <div className="empty-state library-empty">
           <div className="empty-icon"><Boxes size={24} /></div>
-          <h3>Create your first workspace</h3>
-          <p>Combine applications and resources into a one-click working environment.</p>
-          <button className="secondary-button" type="button" onClick={onCreate}>
-            <Plus size={16} />
-            Create workspace
-          </button>
+          <h3>{hasSearch ? 'No matching workspaces' : 'Create your first workspace'}</h3>
+          <p>
+            {hasSearch
+              ? 'Try another search or clear the current filter.'
+              : 'Combine applications and resources into a one-click working environment.'}
+          </p>
+          {hasSearch ? (
+            <button className="secondary-button" type="button" onClick={() => onSearch('')}>Clear search</button>
+          ) : (
+            <button className="secondary-button" type="button" onClick={onCreate}>
+              <Plus size={16} />
+              Create workspace
+            </button>
+          )}
         </div>
       ) : (
         <div className="workspace-manager-grid">
           {workspaces.map((workspace) => (
-            <article className="workspace-manager-card" key={workspace.id}>
+            <article className="workspace-manager-card content-card content-card-interactive" key={workspace.id}>
               <div className="workspace-cover" style={{ background: `linear-gradient(135deg, ${workspace.color}55, #202430)` }}>
                 <Boxes size={22} />
               </div>
@@ -240,9 +313,17 @@ function WorkspaceLibrary({
                 <div className="workspace-card-title">
                   <div>
                     <h3>{workspace.name}</h3>
-                    <p>{workspace.resources.length} resource(s)</p>
+                    <p>
+                      {workspace.resources.length} launch item{workspace.resources.length === 1 ? '' : 's'}
+                    </p>
                   </div>
-                  <button className="icon-button favorite-button" type="button" title="Favorite" onClick={() => onFavorite(workspace)}>
+                  <button
+                    className={`icon-button favorite-button ${workspace.favorite ? 'is-favorite' : ''}`}
+                    type="button"
+                    title={workspace.favorite ? 'Remove from favorites' : 'Add to favorites'}
+                    aria-label={workspace.favorite ? `Remove ${workspace.name} from favorites` : `Add ${workspace.name} to favorites`}
+                    onClick={() => onFavorite(workspace)}
+                  >
                     <Heart size={15} fill={workspace.favorite ? 'currentColor' : 'none'} />
                   </button>
                 </div>
@@ -365,7 +446,7 @@ function ApplicationLibrary({
       ) : (
         <div className="application-grid">
           {applications.map((application) => (
-            <article className="application-card" key={application.id}>
+            <article className="application-card content-card content-card-interactive" key={application.id}>
               <div className="application-card-heading">
                 <div className="application-icon">
                   <ApplicationIconView application={application} />
@@ -1156,6 +1237,12 @@ export default function App() {
       .toLowerCase()
       .includes(query)
   })
+  const filteredWorkspaces = workspaces.filter((workspace) => {
+    const query = search.trim().toLowerCase()
+    return `${workspace.name} ${workspace.description} ${workspace.category} ${workspace.tags}`
+      .toLowerCase()
+      .includes(query)
+  })
 
   const quickLaunchItems = [
     ...workspaces.map((workspace) => ({
@@ -1189,32 +1276,56 @@ export default function App() {
   const dashboardOpenApplicationResults = openApplications.filter((application) =>
     `${application.name} ${application.windowTitle}`.toLowerCase().includes(dashboardQuery),
   )
-  const favoriteItems = [
+  const allFavoriteItems: FavoriteItem[] = [
     ...workspaces.filter((workspace) => workspace.favorite).map((workspace) => ({
       id: `workspace-${workspace.id}`,
       name: workspace.name,
-      detail: 'Workspace',
+      type: 'Workspace' as const,
+      detail: workspace.description || 'Saved workspace',
+      category: workspace.category,
+      target: `${workspace.resources.length} launch item${workspace.resources.length === 1 ? '' : 's'}`,
       icon: <Boxes size={18} />,
+      available: true,
+      actionLabel: 'Launch' as const,
       onOpen: () => void launchWorkspace(workspace),
       onUnfavorite: () => void toggleWorkspaceFavorite(workspace),
     })),
     ...applications.filter((application) => application.favorite).map((application) => ({
       id: `application-${application.id}`,
       name: application.name,
-      detail: 'Application',
-      icon: <AppWindow size={18} />,
+      type: 'Application' as const,
+      detail: application.publisher || 'Saved application',
+      category: application.category,
+      target: applicationTargetLabel(application),
+      icon: <ApplicationIconView application={application} />,
+      available: application.isAvailable,
+      actionLabel: 'Launch' as const,
       onOpen: () => void launchApplication(application),
       onUnfavorite: () => void toggleFavorite(application),
     })),
     ...resources.filter((resource) => resource.favorite).map((resource) => ({
       id: `resource-${resource.id}`,
       name: resource.name,
-      detail: resource.kind,
-      icon: <FolderClosed size={18} />,
+      type: 'Resource' as const,
+      detail: resource.description || 'Saved resource',
+      category: resource.kind,
+      target: resource.pathOrUrl,
+      icon: resource.kind === 'website'
+        ? <Globe2 size={18} />
+        : resource.kind === 'folder'
+          ? <FolderClosed size={18} />
+          : <FileText size={18} />,
+      available: resource.isAvailable,
+      actionLabel: 'Open' as const,
       onOpen: () => void launchResource(resource),
       onUnfavorite: () => void toggleResourceFavorite(resource),
     })),
-  ].filter((item) => `${item.name} ${item.detail}`.toLowerCase().includes(dashboardQuery))
+  ]
+  const favoriteItems = allFavoriteItems.filter((item) =>
+    `${item.name} ${item.type} ${item.detail} ${item.category} ${item.target}`
+      .toLowerCase()
+      .includes(dashboardQuery),
+  )
   const workspaceItemQuery = workspaceItemSearch.trim().toLowerCase()
   const workspaceApplicationChoices = applications.filter((application) =>
     isUsefulApplication(application.name, application.source) &&
@@ -1306,8 +1417,10 @@ export default function App() {
             />
           ) : activePage === 'My Workspaces' ? (
             <WorkspaceLibrary
-              workspaces={workspaces}
-              applications={applications}
+              workspaces={filteredWorkspaces}
+              totalCount={workspaces.length}
+              search={search}
+              onSearch={setSearch}
               onCreate={() => openWorkspaceEditor()}
               onEdit={openWorkspaceEditor}
               onFavorite={toggleWorkspaceFavorite}
@@ -1317,11 +1430,14 @@ export default function App() {
           ) : activePage === 'All Resources' ? (
             <ResourceLibrary
               resources={resources.filter((resource) => {
-                const query = search.toLowerCase()
+                const query = search.trim().toLowerCase()
                 return `${resource.name} ${resource.pathOrUrl} ${resource.category} ${resource.tags}`
                   .toLowerCase()
                   .includes(query)
               })}
+              totalCount={resources.length}
+              search={search}
+              onSearch={setSearch}
               onAdd={() => openResourceEditor()}
               onEdit={openResourceEditor}
               onFavorite={toggleResourceFavorite}
@@ -1329,37 +1445,76 @@ export default function App() {
               onLaunch={launchResource}
             />
           ) : activePage === 'Favorites' ? (
-            <section>
+            <section className="favorites-page">
               <div className="welcome">
                 <div>
-                  <p className="eyebrow">Saved for quick access</p>
+                  <p className="eyebrow">Quick access to the things you use most</p>
                   <h1>Favorites</h1>
                 </div>
+              </div>
+              <div className="favorites-summary">
+                <span>
+                  {dashboardQuery
+                    ? `${favoriteItems.length} of ${allFavoriteItems.length} favorites`
+                    : `${allFavoriteItems.length} favorite${allFavoriteItems.length === 1 ? '' : 's'}`}
+                </span>
+                {dashboardQuery && (
+                  <button type="button" onClick={() => setSearch('')}>Clear search</button>
+                )}
               </div>
               {favoriteItems.length === 0 ? (
                 <div className="empty-state library-empty">
                   <div className="empty-icon"><Heart size={24} /></div>
                   <h3>{dashboardQuery ? 'No matching favorites' : 'No favorites yet'}</h3>
-                  <p>Mark applications, resources, or workspaces as favorites to collect them here.</p>
+                  <p>
+                    {dashboardQuery
+                      ? 'Try another search or clear the current filter.'
+                      : 'Favorite a workspace, application, or resource to keep it close at hand.'}
+                  </p>
+                  {dashboardQuery ? (
+                    <button className="secondary-button" type="button" onClick={() => setSearch('')}>
+                      Clear search
+                    </button>
+                  ) : (
+                    <div className="button-row">
+                      <button className="secondary-button" type="button" onClick={() => setActivePage('My Workspaces')}>Browse workspaces</button>
+                      <button className="secondary-button" type="button" onClick={() => setActivePage('All Applications')}>Browse applications</button>
+                      <button className="secondary-button" type="button" onClick={() => setActivePage('All Resources')}>Browse resources</button>
+                    </div>
+                  )}
                 </div>
               ) : (
-                <div className="settings-grid">
+                <div className="favorite-grid">
                   {favoriteItems.map((item) => (
-                    <article className="settings-card" key={item.id}>
-                      <div className="favorite-item-heading">
-                        <span className="favorite-item-icon">{item.icon}</span>
-                        <div>
-                          <h3>{item.name}</h3>
-                          <p>{item.detail}</p>
+                    <article className="favorite-card content-card content-card-interactive" key={item.id}>
+                      <div className="favorite-card-header">
+                        <span className="favorite-card-icon">{item.icon}</span>
+                        <div className="favorite-card-title">
+                          <span>{item.type}</span>
+                          <h3 title={item.name}>{item.name}</h3>
                         </div>
-                      </div>
-                      <div className="button-row">
-                        <button className="launch-button" type="button" onClick={item.onOpen}>
-                          <ExternalLink size={14} />
-                          Open
-                        </button>
-                        <button className="icon-button favorite-button" type="button" title={`Remove ${item.name} from favorites`} onClick={item.onUnfavorite}>
+                        <button
+                          className="icon-button favorite-button is-favorite"
+                          type="button"
+                          title={`Remove ${item.name} from favorites`}
+                          aria-label={`Remove ${item.name} from favorites`}
+                          onClick={item.onUnfavorite}
+                        >
                           <Heart size={16} fill="currentColor" />
+                        </button>
+                      </div>
+                      <div className="favorite-card-details">
+                        <p>{item.detail}</p>
+                        <span className="favorite-card-category">{item.category || 'Uncategorized'}</span>
+                        <p className="favorite-card-target" title={item.target}>{item.target}</p>
+                      </div>
+                      <div className="favorite-card-footer">
+                        <span className={`favorite-card-availability ${item.available ? 'ready' : 'unavailable'}`}>
+                          {item.available ? 'Ready' : 'Unavailable'}
+                        </span>
+                        <button className="launch-button" type="button" onClick={item.onOpen} disabled={!item.available}>
+                          <ExternalLink size={14} />
+                          {item.actionLabel}
                         </button>
                       </div>
                     </article>
@@ -1388,7 +1543,7 @@ export default function App() {
               ) : (
                 <div className="history-list">
                   {launchHistory.map((entry) => (
-                    <article className="history-row" key={entry.id}>
+                    <article className="history-row content-card" key={entry.id}>
                       <div className={`history-status ${entry.status}`} />
                       <div className="history-info">
                         <strong>{entry.resourceName}</strong>
@@ -1411,17 +1566,19 @@ export default function App() {
               </div>
               <div className="template-grid">
                 {templates.map((template) => (
-                  <article className="template-card" key={template.id}>
+                  <article className="template-card content-card content-card-interactive" key={template.id}>
                     <div className="template-preview" style={{ background: `linear-gradient(135deg, ${template.color}55, #202430)` }}>
                       <Sparkles size={20} />
                     </div>
-                    <h3>{template.name}</h3>
-                    <p>{template.description}</p>
-                    <span>{template.category}</span>
-                    <button className="secondary-button" type="button" onClick={() => createFromTemplate(template)}>
-                      <Plus size={15} />
-                      Use template
-                    </button>
+                    <div className="template-card-content">
+                      <span className="template-category">{template.category}</span>
+                      <h3>{template.name}</h3>
+                      <p>{template.description}</p>
+                      <button className="secondary-button" type="button" onClick={() => createFromTemplate(template)}>
+                        <Plus size={15} />
+                        Use template
+                      </button>
+                    </div>
                   </article>
                 ))}
               </div>
@@ -1459,7 +1616,7 @@ export default function App() {
                     const scheduleStateClass = !schedule ? 'not-set' : schedule.enabled ? 'enabled' : 'paused'
                     const scheduleStateLabel = !schedule ? 'Not scheduled' : schedule.enabled ? 'Active' : 'Paused'
                     return (
-                      <article className="schedule-card" key={workspace.id}>
+                      <article className="schedule-card content-card content-card-interactive" key={workspace.id}>
                         <div className="schedule-card-header">
                           <div className="schedule-workspace">
                             <p className="eyebrow">{schedule ? 'Recurring schedule' : 'Workspace'}</p>
@@ -1583,7 +1740,7 @@ export default function App() {
                 </div>
               </div>
               <div className="settings-grid">
-                <article className="settings-card">
+                <article className="settings-card content-card">
                   <div>
                     <h3>Full backup</h3>
                     <p>Create a versioned JSON snapshot of applications, resources, workspaces, and settings.</p>
@@ -1591,7 +1748,7 @@ export default function App() {
                   <button className="secondary-button" type="button" onClick={() => void restoreBackup()}>Restore backup</button>
                 </article>
                 {workspaces.map((workspace) => (
-                  <article className="settings-card" key={workspace.id}>
+                  <article className="settings-card content-card" key={workspace.id}>
                     <div>
                       <h3>{workspace.name}</h3>
                       <p>Export this workspace as a standalone JSON file.</p>
@@ -1617,18 +1774,18 @@ export default function App() {
                 </button>
               </div>
               <div className="stats-grid">
-                <article className="stat-card"><div><span>Total launches</span><strong>{insights?.totalLaunches ?? 0}</strong></div></article>
-                <article className="stat-card"><div><span>Failed launches</span><strong>{insights?.failedLaunches ?? 0}</strong></div></article>
-                <article className="stat-card"><div><span>Success rate</span><strong>{insights?.successRate ?? 100}%</strong></div></article>
+                <article className="stat-card content-card"><div><span>Total launches</span><strong>{insights?.totalLaunches ?? 0}</strong></div></article>
+                <article className="stat-card content-card"><div><span>Failed launches</span><strong>{insights?.failedLaunches ?? 0}</strong></div></article>
+                <article className="stat-card content-card"><div><span>Success rate</span><strong>{insights?.successRate ?? 100}%</strong></div></article>
               </div>
               <div className="insights-grid">
-                <article className="settings-card insights-card">
+                <article className="settings-card insights-card content-card">
                   <h3>Top applications</h3>
                   {(insights?.applications ?? []).map((application) => (
                     <div className="insight-row" key={application.id}><span>{application.name}</span><strong>{application.launchCount}</strong></div>
                   ))}
                 </article>
-                <article className="settings-card insights-card">
+                <article className="settings-card insights-card content-card">
                   <h3>Top workspaces</h3>
                   {(insights?.workspaces ?? []).map((workspace, index) => (
                     <div className="insight-row" key={`${workspace.id}-${index}`}><span>{workspace.name}</span><strong>{workspace.launchCount}</strong></div>
@@ -1645,7 +1802,7 @@ export default function App() {
                 </div>
               </div>
               <div className="settings-grid">
-                <article className="settings-card">
+                <article className="settings-card content-card">
                   <div>
                     <h3>Launch on Windows startup</h3>
                     <p>Register WorkSpace Buddy with Windows login items.</p>
@@ -1655,7 +1812,7 @@ export default function App() {
                     <span />
                   </label>
                 </article>
-                <article className="settings-card">
+                <article className="settings-card content-card">
                   <div>
                     <h3>Quick Launch global shortcut</h3>
                     <p>Example: CommandOrControl+Shift+Space</p>
@@ -1667,7 +1824,7 @@ export default function App() {
                     onBlur={() => void updateGlobalShortcut(quickLaunchShortcut)}
                   />
                 </article>
-                <article className="settings-card">
+                <article className="settings-card content-card">
                   <div>
                     <h3>Portable mode</h3>
                     <p>Not enabled: moving the SQLite database requires a validated storage-migration pass.</p>
@@ -1703,19 +1860,19 @@ export default function App() {
           </section>
 
           <section className="stats-grid" aria-label="Productivity statistics">
-            <article className="stat-card">
+            <article className="stat-card content-card">
               <div className="stat-icon violet"><Boxes size={18} /></div>
               <div><span>Workspaces</span><strong>{dashboard?.statistics.workspaces ?? (dashboardLoading ? '…' : '—')}</strong></div>
             </article>
-            <article className="stat-card">
+            <article className="stat-card content-card">
               <div className="stat-icon blue"><AppWindow size={18} /></div>
               <div><span>Applications</span><strong>{dashboard?.statistics.applications ?? (dashboardLoading ? '…' : '—')}</strong></div>
             </article>
-            <article className="stat-card">
+            <article className="stat-card content-card">
               <div className="stat-icon amber"><Globe2 size={18} /></div>
               <div><span>Resources</span><strong>{dashboard?.statistics.resources ?? (dashboardLoading ? '…' : '—')}</strong></div>
             </article>
-            <article className="stat-card">
+            <article className="stat-card content-card">
               <div className="stat-icon green"><Zap size={18} /></div>
               <div><span>Total launches</span><strong>{dashboard?.statistics.launches ?? (dashboardLoading ? '…' : '—')}</strong></div>
             </article>
@@ -1748,7 +1905,7 @@ export default function App() {
             ) : (
               <div className="open-apps-grid">
                 {dashboardOpenApplicationResults.map((application) => (
-                  <article className="open-app-card" key={application.windowHandle}>
+                  <article className="open-app-card content-card" key={application.windowHandle}>
                     <div className="open-app-icon">
                       {application.iconDataUrl
                         ? <img src={application.iconDataUrl} alt="" />
@@ -1788,15 +1945,22 @@ export default function App() {
               <div className="workspace-grid">
                 {dashboardWorkspaceResults.map((workspace) => (
                   <button
-                    className="workspace-card"
+                    className="workspace-card content-card content-card-interactive"
                     key={workspace.id}
                     type="button"
                     aria-label={`View ${workspace.name} in My Workspaces`}
                     onClick={() => setActivePage('My Workspaces')}
                   >
-                    <div className="workspace-preview"><Sparkles size={20} /></div>
+                    <div className="workspace-card-heading">
+                      <div className="workspace-preview"><Boxes size={18} /></div>
+                      <span>Workspace</span>
+                    </div>
                     <h3>{workspace.name}</h3>
                     <p>Updated {new Date(workspace.updatedAt).toLocaleDateString()}</p>
+                    <span className="workspace-card-link">
+                      View in My Workspaces
+                      <ExternalLink size={13} />
+                    </span>
                   </button>
                 ))}
               </div>
