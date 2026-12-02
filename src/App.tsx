@@ -26,10 +26,12 @@ import {
   Link2,
   Command,
   History,
+  Pause,
   type LucideIcon,
 } from 'lucide-react'
 import { reorderItems } from './reorder-items.ts'
 import { isUsefulApplication } from './application-filter.ts'
+import { getNextScheduleRun } from './schedule-utils.ts'
 
 interface DashboardData {
   workspaces: Array<{ id: number; name: string; updatedAt: string }>
@@ -55,9 +57,40 @@ const secondaryNavigation: Array<{ label: string; icon: LucideIcon }> = [
   { label: 'Scheduled Launches', icon: Clock3 },
   { label: 'Backups', icon: FolderClosed },
   { label: 'Productivity Insights', icon: Zap },
-  { label: 'Automation', icon: Zap },
   { label: 'Settings', icon: Settings },
 ]
+
+const scheduleDayOptions = [
+  { day: 1, short: 'Mon', full: 'Monday' },
+  { day: 2, short: 'Tue', full: 'Tuesday' },
+  { day: 3, short: 'Wed', full: 'Wednesday' },
+  { day: 4, short: 'Thu', full: 'Thursday' },
+  { day: 5, short: 'Fri', full: 'Friday' },
+  { day: 6, short: 'Sat', full: 'Saturday' },
+  { day: 0, short: 'Sun', full: 'Sunday' },
+]
+const defaultScheduleDays = [1, 2, 3, 4, 5]
+
+interface ScheduleDraft {
+  time: string
+  days: number[]
+}
+
+function formatScheduleRun(date: Date, now: Date) {
+  const time = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+  const isSameDay = date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  const tomorrow = new Date(now)
+  tomorrow.setDate(now.getDate() + 1)
+  const isTomorrow = date.getFullYear() === tomorrow.getFullYear() &&
+    date.getMonth() === tomorrow.getMonth() &&
+    date.getDate() === tomorrow.getDate()
+
+  if (isSameDay) return `Today at ${time}`
+  if (isTomorrow) return `Tomorrow at ${time}`
+  return `${date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })} at ${time}`
+}
 
 function formatGreeting(date: Date) {
   const hour = date.getHours()
@@ -233,6 +266,7 @@ function WorkspaceLibrary({
 
 interface ApplicationLibraryProps {
   applications: ApplicationRecord[]
+  totalCount: number
   loading: boolean
   search: string
   onSearch: (value: string) => void
@@ -244,9 +278,31 @@ interface ApplicationLibraryProps {
   onLaunch: (application: ApplicationRecord) => void
 }
 
+function ApplicationIconView({ application }: { application: ApplicationRecord }) {
+  const [failedIcon, setFailedIcon] = useState<string | null>(null)
+  const iconDataUrl = application.iconDataUrl
+
+  if (!iconDataUrl || failedIcon === iconDataUrl) {
+    return <AppWindow size={20} aria-hidden="true" />
+  }
+
+  return <img src={iconDataUrl} alt="" onError={() => setFailedIcon(iconDataUrl)} />
+}
+
+function applicationTargetLabel(application: ApplicationRecord) {
+  if (application.executablePath) {
+    return application.executablePath.split(/[\\/]/).pop() || application.executablePath
+  }
+  if (application.uri?.startsWith('workspacebuddy-appx:')) return 'Windows app'
+  return application.uri || 'No launch target'
+}
+
 function ApplicationLibrary({
   applications,
+  totalCount,
   loading,
+  search,
+  onSearch,
   onDiscover,
   onAdd,
   onEdit,
@@ -254,17 +310,19 @@ function ApplicationLibrary({
   onRemove,
   onLaunch,
 }: ApplicationLibraryProps) {
+  const hasSearch = Boolean(search.trim())
+
   return (
     <section>
       <div className="welcome">
         <div>
-          <p className="eyebrow">Application management</p>
+          <p className="eyebrow">Your app library</p>
           <h1>All Applications</h1>
         </div>
         <div className="button-row">
           <button className="secondary-button" type="button" onClick={onDiscover} disabled={loading}>
             <RefreshCw size={15} className={loading ? 'spinning' : ''} />
-            Discover
+            {loading ? 'Scanning…' : 'Scan for apps'}
           </button>
           <button className="primary-button" type="button" onClick={onAdd}>
             <Plus size={17} />
@@ -273,47 +331,95 @@ function ApplicationLibrary({
         </div>
       </div>
 
+      <div className="application-library-summary">
+        <span>
+          {hasSearch
+            ? `${applications.length} of ${totalCount} applications`
+            : `${totalCount} application${totalCount === 1 ? '' : 's'}`}
+        </span>
+        {hasSearch && (
+          <button type="button" onClick={() => onSearch('')}>Clear search</button>
+        )}
+      </div>
+
       {loading ? (
         <div className="library-loading">Scanning installed applications…</div>
       ) : applications.length === 0 ? (
         <div className="empty-state library-empty">
           <div className="empty-icon"><AppWindow size={24} /></div>
-          <h3>No applications found</h3>
-          <p>Discover installed programs or add an executable, shortcut, script, or application URI.</p>
-          <button className="secondary-button" type="button" onClick={onDiscover}>
-            <RefreshCw size={15} />
-            Discover applications
-          </button>
+          <h3>{hasSearch ? 'No matching applications' : 'Your app library is empty'}</h3>
+          <p>
+            {hasSearch
+              ? 'Try another search or clear the current filter.'
+              : 'Scan for installed apps or add an application manually.'}
+          </p>
+          {hasSearch ? (
+            <button className="secondary-button" type="button" onClick={() => onSearch('')}>Clear search</button>
+          ) : (
+            <button className="secondary-button" type="button" onClick={onDiscover}>
+              <RefreshCw size={15} />
+              Scan for apps
+            </button>
+          )}
         </div>
       ) : (
-        <div className="application-list">
+        <div className="application-grid">
           {applications.map((application) => (
-            <article className="application-row" key={application.id}>
-              <div className="application-icon"><AppWindow size={19} /></div>
-              <div className="application-info">
-                <div className="application-title">
-                  <h3>{application.name}</h3>
-                  {!application.isAvailable && <span className="unavailable">Unavailable</span>}
-                  {application.favorite && <Heart size={12} fill="currentColor" />}
+            <article className="application-card" key={application.id}>
+              <div className="application-card-heading">
+                <div className="application-icon">
+                  <ApplicationIconView application={application} />
                 </div>
-                <p title={application.executablePath ?? application.uri ?? ''}>
-                  {application.executablePath ?? application.uri}
-                </p>
+                <div className="application-card-title">
+                  <h3 title={application.name}>{application.name}</h3>
+                  <span title={application.publisher || application.category}>
+                    {application.publisher || application.category || 'Application'}
+                  </span>
+                </div>
+                <button
+                  className={`icon-button favorite-button ${application.favorite ? 'is-favorite' : ''}`}
+                  type="button"
+                  title={application.favorite ? 'Remove from favorites' : 'Add to favorites'}
+                  aria-label={application.favorite ? `Remove ${application.name} from favorites` : `Add ${application.name} to favorites`}
+                  onClick={() => onFavorite(application)}
+                >
+                  <Heart size={16} fill={application.favorite ? 'currentColor' : 'none'} />
+                </button>
               </div>
-              <div className="application-meta">
-                <span>{application.category}</span>
-                <strong>{application.launchCount} launches</strong>
+              <div className="application-card-meta">
+                <span className="application-category">{application.category || 'Uncategorized'}</span>
+                {application.launchCount > 0 && (
+                  <span>{application.launchCount} launch{application.launchCount === 1 ? '' : 'es'}</span>
+                )}
+                {!application.isAvailable && <span className="unavailable">Unavailable</span>}
               </div>
-              <button className="icon-button favorite-button" type="button" title={application.favorite ? 'Remove from favorites' : 'Add to favorites'} onClick={() => onFavorite(application)}>
-                <Heart size={16} fill={application.favorite ? 'currentColor' : 'none'} />
-              </button>
-              <button className="launch-button" type="button" onClick={() => onLaunch(application)} disabled={!application.isAvailable}>
-                <ExternalLink size={14} />
-                Launch
-              </button>
-              <div className="row-actions">
-                <button className="icon-button" type="button" title="Edit application" onClick={() => onEdit(application)}><Pencil size={15} /></button>
-                <button className="icon-button" type="button" title="Remove from library" onClick={() => onRemove(application)}><Trash2 size={15} /></button>
+              <p
+                className="application-card-target"
+                title={application.executablePath ?? application.uri ?? ''}
+              >
+                {applicationTargetLabel(application)}
+              </p>
+              <div className="application-card-actions">
+                <button className="launch-button" type="button" onClick={() => onLaunch(application)} disabled={!application.isAvailable}>
+                  <ExternalLink size={14} />
+                  Launch
+                </button>
+                <div className="row-actions">
+                  <button
+                    className="icon-button"
+                    type="button"
+                    title="Edit application"
+                    aria-label={`Edit ${application.name}`}
+                    onClick={() => onEdit(application)}
+                  ><Pencil size={15} /></button>
+                  <button
+                    className="icon-button"
+                    type="button"
+                    title="Remove from library"
+                    aria-label={`Remove ${application.name} from library`}
+                    onClick={() => onRemove(application)}
+                  ><Trash2 size={15} /></button>
+                </div>
               </div>
             </article>
           ))}
@@ -365,9 +471,11 @@ export default function App() {
   const [launchOnStartup, setLaunchOnStartup] = useState(false)
   const [workspaceNotes, setWorkspaceNotes] = useState('')
   const [schedules, setSchedules] = useState<WorkspaceSchedule[]>([])
+  const [scheduleDrafts, setScheduleDrafts] = useState<Record<number, ScheduleDraft>>({})
+  const [scheduleLoading, setScheduleLoading] = useState(true)
+  const [scheduleSavingWorkspaceId, setScheduleSavingWorkspaceId] = useState<number | null>(null)
   const [insights, setInsights] = useState<LaunchInsights | null>(null)
   const [portableMode, setPortableMode] = useState(false)
-  const [scheduleTime, setScheduleTime] = useState('08:00')
   const [openApplications, setOpenApplications] = useState<OpenApplication[]>([])
   const [openAppsLoading, setOpenAppsLoading] = useState(false)
   const [workspaceForm, setWorkspaceForm] = useState<WorkspaceInput>({
@@ -416,7 +524,10 @@ export default function App() {
     void window.workspaceBuddy.productivity.templates().then(setTemplates)
     void window.workspaceBuddy.productivity.getShortcut().then(setQuickLaunchShortcut)
     void window.workspaceBuddy.productivity.getLaunchOnStartup().then(setLaunchOnStartup)
-    void window.workspaceBuddy.schedules.list().then(setSchedules)
+    void window.workspaceBuddy.schedules.list()
+      .then(setSchedules)
+      .catch((error: unknown) => setToast(error instanceof Error ? error.message : 'Unable to load schedules'))
+      .finally(() => setScheduleLoading(false))
     void window.workspaceBuddy.insights.get().then(setInsights)
     void window.workspaceBuddy.portable.get().then(setPortableMode)
     void refreshOpenApplications()
@@ -879,22 +990,95 @@ export default function App() {
     }
   }
 
-  async function saveWorkspaceSchedule(workspaceId: number, enabled = true) {
-    const saved = await window.workspaceBuddy.schedules.save({
-      workspaceId,
-      enabled,
-      time: scheduleTime,
-      days: [1, 2, 3, 4, 5],
-    })
-    setSchedules((current) => {
-      const remaining = current.filter((schedule) => schedule.workspaceId !== workspaceId)
-      return [...remaining, saved].sort((a, b) => a.time.localeCompare(b.time))
+  function getScheduleDraft(workspaceId: number, schedule?: WorkspaceSchedule): ScheduleDraft {
+    const savedSchedule = schedule ?? schedules.find((item) => item.workspaceId === workspaceId)
+    return scheduleDrafts[workspaceId] ?? {
+      time: savedSchedule?.time ?? '08:00',
+      days: savedSchedule?.days ?? defaultScheduleDays,
+    }
+  }
+
+  function updateScheduleDraft(
+    workspaceId: number,
+    update: (draft: ScheduleDraft) => ScheduleDraft,
+  ) {
+    const schedule = schedules.find((item) => item.workspaceId === workspaceId)
+    setScheduleDrafts((current) => {
+      const draft = current[workspaceId] ?? {
+        time: schedule?.time ?? '08:00',
+        days: schedule?.days ?? defaultScheduleDays,
+      }
+      return { ...current, [workspaceId]: update(draft) }
     })
   }
 
+  async function saveWorkspaceSchedule(workspaceId: number) {
+    const schedule = schedules.find((item) => item.workspaceId === workspaceId)
+    const draft = getScheduleDraft(workspaceId, schedule)
+    if (!draft.time || draft.days.length === 0) {
+      setToast('Choose a time and at least one day')
+      return
+    }
+
+    setScheduleSavingWorkspaceId(workspaceId)
+    try {
+      const saved = await window.workspaceBuddy.schedules.save({
+        workspaceId,
+        enabled: schedule?.enabled ?? true,
+        time: draft.time,
+        days: draft.days,
+      })
+      setSchedules((current) => [
+        ...current.filter((item) => item.workspaceId !== workspaceId),
+        saved,
+      ].sort((a, b) => a.time.localeCompare(b.time)))
+      setScheduleDrafts((current) => {
+        const next = { ...current }
+        delete next[workspaceId]
+        return next
+      })
+      setToast(schedule ? 'Schedule updated' : 'Schedule added')
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : 'Unable to save schedule')
+    } finally {
+      setScheduleSavingWorkspaceId(null)
+    }
+  }
+
+  async function setWorkspaceScheduleEnabled(schedule: WorkspaceSchedule, enabled: boolean) {
+    setScheduleSavingWorkspaceId(schedule.workspaceId)
+    try {
+      const saved = await window.workspaceBuddy.schedules.save({
+        workspaceId: schedule.workspaceId,
+        enabled,
+        time: schedule.time,
+        days: schedule.days,
+      })
+      setSchedules((current) => current.map((item) => item.id === saved.id ? saved : item))
+      setToast(enabled ? 'Schedule resumed' : 'Schedule paused')
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : 'Unable to update schedule')
+    } finally {
+      setScheduleSavingWorkspaceId(null)
+    }
+  }
+
   async function removeWorkspaceSchedule(schedule: WorkspaceSchedule) {
-    await window.workspaceBuddy.schedules.remove(schedule.id)
-    setSchedules((current) => current.filter((item) => item.id !== schedule.id))
+    setScheduleSavingWorkspaceId(schedule.workspaceId)
+    try {
+      await window.workspaceBuddy.schedules.remove(schedule.id)
+      setSchedules((current) => current.filter((item) => item.id !== schedule.id))
+      setScheduleDrafts((current) => {
+        const next = { ...current }
+        delete next[schedule.workspaceId]
+        return next
+      })
+      setToast('Schedule removed')
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : 'Unable to remove schedule')
+    } finally {
+      setScheduleSavingWorkspaceId(null)
+    }
   }
 
   async function createBackup() {
@@ -910,6 +1094,7 @@ export default function App() {
       setApplications(await window.workspaceBuddy.applications.list())
       setResources(await window.workspaceBuddy.resources.list())
       setSchedules(await window.workspaceBuddy.schedules.list())
+      setScheduleDrafts({})
       setDashboard(await window.workspaceBuddy.getDashboard())
     }
   }
@@ -966,7 +1151,7 @@ export default function App() {
   }
 
   const filteredApplications = applications.filter((application) => {
-    const query = search.toLowerCase()
+    const query = search.trim().toLowerCase()
     return `${application.name} ${application.publisher ?? ''} ${application.category} ${application.tags}`
       .toLowerCase()
       .includes(query)
@@ -1108,6 +1293,7 @@ export default function App() {
           {activePage === 'All Applications' ? (
             <ApplicationLibrary
               applications={filteredApplications}
+              totalCount={applications.length}
               loading={libraryLoading}
               search={search}
               onSearch={setSearch}
@@ -1240,43 +1426,137 @@ export default function App() {
                 ))}
               </div>
             </section>
-          ) : activePage === 'Scheduled Launches' || activePage === 'Automation' ? (
-            <section>
+          ) : activePage === 'Scheduled Launches' ? (
+            <section className="scheduled-launches-page">
               <div className="welcome">
                 <div>
-                  <p className="eyebrow">Automatic launch</p>
-                  <h1>{activePage}</h1>
+                  <p className="eyebrow">Recurring workspace schedules</p>
+                  <h1>Scheduled Launches</h1>
                 </div>
-                <label className="schedule-time-field">
-                  <span>Time</span>
-                  <input type="time" value={scheduleTime} onChange={(event) => setScheduleTime(event.target.value)} />
-                </label>
+              </div>
+              <div className="schedule-help">
+                <Clock3 size={16} />
+                <span>Set one recurring schedule per workspace. Schedules use local time and require WorkSpace Buddy to be running.</span>
               </div>
               {workspaces.length === 0 ? (
                 <div className="empty-state library-empty">
                   <h3>No workspaces available</h3>
                   <p>Create a workspace before adding a schedule.</p>
+                  <button className="primary-button" type="button" onClick={() => openWorkspaceEditor()}>
+                    <Plus size={15} />
+                    Create workspace
+                  </button>
                 </div>
+              ) : scheduleLoading ? (
+                <div className="library-loading">Loading schedules…</div>
               ) : (
-                <div className="schedule-list">
+                <div className="schedule-list" aria-label="Workspace schedules">
                   {workspaces.map((workspace) => {
                     const schedule = schedules.find((item) => item.workspaceId === workspace.id)
+                    const draft = getScheduleDraft(workspace.id, schedule)
+                    const nextRun = getNextScheduleRun(draft.time, draft.days, now)
+                    const scheduleIsBusy = scheduleSavingWorkspaceId !== null
+                    const scheduleStateClass = !schedule ? 'not-set' : schedule.enabled ? 'enabled' : 'paused'
+                    const scheduleStateLabel = !schedule ? 'Not scheduled' : schedule.enabled ? 'Active' : 'Paused'
                     return (
-                      <article className="settings-card" key={workspace.id}>
-                        <div>
-                          <h3>{workspace.name}</h3>
-                          <p>{schedule ? `Scheduled at ${schedule.time}, weekdays ${schedule.days.join(', ')}` : 'No schedule configured'}</p>
+                      <article className="schedule-card" key={workspace.id}>
+                        <div className="schedule-card-header">
+                          <div className="schedule-workspace">
+                            <p className="eyebrow">{schedule ? 'Recurring schedule' : 'Workspace'}</p>
+                            <h3>{workspace.name}</h3>
+                            {workspace.description && <p>{workspace.description}</p>}
+                          </div>
+                          <div className="schedule-card-state">
+                            <span className={`schedule-status ${scheduleStateClass}`}>{scheduleStateLabel}</span>
+                            {schedule && (
+                              <button
+                                className="schedule-pause-button"
+                                type="button"
+                                onClick={() => void setWorkspaceScheduleEnabled(schedule, !schedule.enabled)}
+                                disabled={scheduleIsBusy}
+                                aria-label={`${schedule.enabled ? 'Pause' : 'Resume'} schedule for ${workspace.name}`}
+                              >
+                                {schedule.enabled ? <Pause size={13} /> : <Play size={13} />}
+                                {schedule.enabled ? 'Pause' : 'Resume'}
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <div className="button-row">
-                          {schedule && (
-                            <button className="icon-button" type="button" title="Remove schedule" onClick={() => void removeWorkspaceSchedule(schedule)}>
-                              <Trash2 size={15} />
+
+                        <div className="schedule-editor">
+                          <label className="schedule-time-control">
+                            <span>Launch time</span>
+                            <input
+                              type="time"
+                              value={draft.time}
+                              onChange={(event) => updateScheduleDraft(workspace.id, (current) => ({
+                                ...current,
+                                time: event.target.value,
+                              }))}
+                              disabled={scheduleIsBusy}
+                            />
+                            <small>Local time</small>
+                          </label>
+                          <div className="schedule-days-control">
+                            <div className="schedule-days-heading">
+                              <span>Repeat on</span>
+                              <small>{draft.days.length ? 'Choose one or more days' : 'Select at least one day'}</small>
+                            </div>
+                            <div className="schedule-day-options" role="group" aria-label={`Repeat days for ${workspace.name}`}>
+                              {scheduleDayOptions.map(({ day, short, full }) => {
+                                const isSelected = draft.days.includes(day)
+                                return (
+                                  <button
+                                    className={isSelected ? 'selected' : ''}
+                                    type="button"
+                                    key={day}
+                                    aria-pressed={isSelected}
+                                    title={full}
+                                    onClick={() => updateScheduleDraft(workspace.id, (current) => ({
+                                      ...current,
+                                      days: isSelected
+                                        ? current.days.filter((value) => value !== day)
+                                        : [...current.days, day],
+                                    }))}
+                                    disabled={scheduleIsBusy}
+                                  >
+                                    {short}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="schedule-card-footer">
+                          <p className="schedule-next-run">
+                            {nextRun
+                              ? `${schedule?.enabled === false ? 'Next run if resumed' : 'Next run'}: ${formatScheduleRun(nextRun, now)}`
+                              : 'Choose a time and at least one day'}
+                          </p>
+                          <div className="schedule-card-actions">
+                            {schedule && (
+                              <button
+                                className="icon-button"
+                                type="button"
+                                title="Remove schedule"
+                                aria-label={`Remove schedule for ${workspace.name}`}
+                                onClick={() => void removeWorkspaceSchedule(schedule)}
+                                disabled={scheduleIsBusy}
+                              >
+                                <Trash2 size={15} />
+                              </button>
+                            )}
+                            <button
+                              className="primary-button"
+                              type="button"
+                              onClick={() => void saveWorkspaceSchedule(workspace.id)}
+                              disabled={scheduleIsBusy || !draft.time || draft.days.length === 0}
+                            >
+                              <Clock3 size={14} />
+                              {schedule ? 'Save changes' : 'Add schedule'}
                             </button>
-                          )}
-                          <button className="secondary-button" type="button" onClick={() => void saveWorkspaceSchedule(workspace.id, true)}>
-                            <Clock3 size={15} />
-                            Schedule now
-                          </button>
+                          </div>
                         </div>
                       </article>
                     )
