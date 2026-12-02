@@ -323,6 +323,8 @@ function ApplicationLibrary({
 
 export default function App() {
   const [dashboard, setDashboard] = useState<DashboardData | null>(null)
+  const [dashboardLoading, setDashboardLoading] = useState(true)
+  const [dashboardError, setDashboardError] = useState('')
   const [search, setSearch] = useState('')
   const [platform, setPlatform] = useState('')
   const [activePage, setActivePage] = useState('Dashboard')
@@ -381,8 +383,20 @@ export default function App() {
   })
   const now = new Date()
 
+  async function loadDashboard() {
+    setDashboardLoading(true)
+    setDashboardError('')
+    try {
+      setDashboard(await window.workspaceBuddy.getDashboard())
+    } catch (error) {
+      setDashboardError(error instanceof Error ? error.message : 'Unable to load dashboard data')
+    } finally {
+      setDashboardLoading(false)
+    }
+  }
+
   useEffect(() => {
-    void window.workspaceBuddy.getDashboard().then(setDashboard)
+    void loadDashboard()
     void window.workspaceBuddy.getPlatform().then(setPlatform)
     void window.workspaceBuddy.applications.list().then(setApplications)
     void window.workspaceBuddy.workspaces.list().then(setWorkspaces)
@@ -895,6 +909,39 @@ export default function App() {
   ].filter((item) =>
     `${item.name} ${item.detail}`.toLowerCase().includes(quickLaunchQuery.toLowerCase()),
   ).slice(0, 8)
+  const dashboardQuery = search.trim().toLowerCase()
+  const dashboardWorkspaceResults = (dashboard?.workspaces ?? []).filter((workspace) =>
+    workspace.name.toLowerCase().includes(dashboardQuery),
+  )
+  const dashboardOpenApplicationResults = openApplications.filter((application) =>
+    `${application.name} ${application.windowTitle}`.toLowerCase().includes(dashboardQuery),
+  )
+  const favoriteItems = [
+    ...workspaces.filter((workspace) => workspace.favorite).map((workspace) => ({
+      id: `workspace-${workspace.id}`,
+      name: workspace.name,
+      detail: 'Workspace',
+      icon: <Boxes size={18} />,
+      onOpen: () => void launchWorkspace(workspace),
+      onUnfavorite: () => void toggleWorkspaceFavorite(workspace),
+    })),
+    ...applications.filter((application) => application.favorite).map((application) => ({
+      id: `application-${application.id}`,
+      name: application.name,
+      detail: 'Application',
+      icon: <AppWindow size={18} />,
+      onOpen: () => void launchApplication(application),
+      onUnfavorite: () => void toggleFavorite(application),
+    })),
+    ...resources.filter((resource) => resource.favorite).map((resource) => ({
+      id: `resource-${resource.id}`,
+      name: resource.name,
+      detail: resource.kind,
+      icon: <FolderClosed size={18} />,
+      onOpen: () => void launchResource(resource),
+      onUnfavorite: () => void toggleResourceFavorite(resource),
+    })),
+  ].filter((item) => `${item.name} ${item.detail}`.toLowerCase().includes(dashboardQuery))
 
   return (
     <div className="app-shell">
@@ -994,6 +1041,45 @@ export default function App() {
               onRemove={removeResource}
               onLaunch={launchResource}
             />
+          ) : activePage === 'Favorites' ? (
+            <section>
+              <div className="welcome">
+                <div>
+                  <p className="eyebrow">Saved for quick access</p>
+                  <h1>Favorites</h1>
+                </div>
+              </div>
+              {favoriteItems.length === 0 ? (
+                <div className="empty-state library-empty">
+                  <div className="empty-icon"><Heart size={24} /></div>
+                  <h3>{dashboardQuery ? 'No matching favorites' : 'No favorites yet'}</h3>
+                  <p>Mark applications, resources, or workspaces as favorites to collect them here.</p>
+                </div>
+              ) : (
+                <div className="settings-grid">
+                  {favoriteItems.map((item) => (
+                    <article className="settings-card" key={item.id}>
+                      <div className="favorite-item-heading">
+                        <span className="favorite-item-icon">{item.icon}</span>
+                        <div>
+                          <h3>{item.name}</h3>
+                          <p>{item.detail}</p>
+                        </div>
+                      </div>
+                      <div className="button-row">
+                        <button className="launch-button" type="button" onClick={item.onOpen}>
+                          <ExternalLink size={14} />
+                          Open
+                        </button>
+                        <button className="icon-button favorite-button" type="button" title={`Remove ${item.name} from favorites`} onClick={item.onUnfavorite}>
+                          <Heart size={16} fill="currentColor" />
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
           ) : activePage === 'Recent Activity' ? (
             <section>
               <div className="welcome">
@@ -1053,12 +1139,12 @@ export default function App() {
                 ))}
               </div>
             </section>
-          ) : activePage === 'Scheduled Launches' ? (
+          ) : activePage === 'Scheduled Launches' || activePage === 'Automation' ? (
             <section>
               <div className="welcome">
                 <div>
                   <p className="eyebrow">Automatic launch</p>
-                  <h1>Scheduled Launches</h1>
+                  <h1>{activePage}</h1>
                 </div>
                 <label className="schedule-time-field">
                   <span>Time</span>
@@ -1229,7 +1315,7 @@ export default function App() {
               <p className="eyebrow">{formatDate(now)}</p>
               <h1>{formatGreeting(now)}</h1>
             </div>
-            <button className="primary-button" type="button">
+            <button className="primary-button" type="button" onClick={() => openWorkspaceEditor()}>
               <Plus size={17} />
               New workspace
             </button>
@@ -1238,19 +1324,19 @@ export default function App() {
           <section className="stats-grid" aria-label="Productivity statistics">
             <article className="stat-card">
               <div className="stat-icon violet"><Boxes size={18} /></div>
-              <div><span>Workspaces</span><strong>{dashboard?.statistics.workspaces ?? 0}</strong></div>
+              <div><span>Workspaces</span><strong>{dashboard?.statistics.workspaces ?? (dashboardLoading ? '…' : '—')}</strong></div>
             </article>
             <article className="stat-card">
               <div className="stat-icon blue"><AppWindow size={18} /></div>
-              <div><span>Applications</span><strong>{dashboard?.statistics.applications ?? 0}</strong></div>
+              <div><span>Applications</span><strong>{dashboard?.statistics.applications ?? (dashboardLoading ? '…' : '—')}</strong></div>
             </article>
             <article className="stat-card">
               <div className="stat-icon amber"><Globe2 size={18} /></div>
-              <div><span>Resources</span><strong>{dashboard?.statistics.resources ?? 0}</strong></div>
+              <div><span>Resources</span><strong>{dashboard?.statistics.resources ?? (dashboardLoading ? '…' : '—')}</strong></div>
             </article>
             <article className="stat-card">
               <div className="stat-icon green"><Zap size={18} /></div>
-              <div><span>Total launches</span><strong>{dashboard?.statistics.launches ?? 0}</strong></div>
+              <div><span>Total launches</span><strong>{dashboard?.statistics.launches ?? (dashboardLoading ? '…' : '—')}</strong></div>
             </article>
           </section>
 
@@ -1274,11 +1360,13 @@ export default function App() {
 
             {openAppsLoading ? (
               <div className="open-apps-loading">Scanning visible Windows applications…</div>
-            ) : openApplications.length === 0 ? (
-              <div className="open-apps-empty">No visible desktop applications found.</div>
+            ) : dashboardOpenApplicationResults.length === 0 ? (
+              <div className="open-apps-empty">
+                {dashboardQuery ? 'No open applications match your search.' : 'No visible desktop applications found.'}
+              </div>
             ) : (
               <div className="open-apps-grid">
-                {openApplications.map((application) => (
+                {dashboardOpenApplicationResults.map((application) => (
                   <article className="open-app-card" key={application.windowHandle}>
                     <div className="open-app-icon">
                       {application.iconDataUrl
@@ -1301,25 +1389,47 @@ export default function App() {
                 <p className="eyebrow">Overview</p>
                 <h2>Recent workspaces</h2>
               </div>
-              <button className="text-button" type="button">View all</button>
+              <button className="text-button" type="button" onClick={() => setActivePage('My Workspaces')}>View all</button>
             </div>
 
-            {dashboard?.workspaces.length ? (
+            {dashboardLoading ? (
+              <div className="library-loading">Loading recent workspaces…</div>
+            ) : dashboardError ? (
+              <div className="empty-state">
+                <h3>Dashboard data could not be loaded</h3>
+                <p>{dashboardError}</p>
+                <button className="secondary-button" type="button" onClick={() => void loadDashboard()}>
+                  <RefreshCw size={15} />
+                  Retry
+                </button>
+              </div>
+            ) : dashboardWorkspaceResults.length ? (
               <div className="workspace-grid">
-                {dashboard.workspaces.map((workspace) => (
-                  <article className="workspace-card" key={workspace.id}>
+                {dashboardWorkspaceResults.map((workspace) => (
+                  <button
+                    className="workspace-card"
+                    key={workspace.id}
+                    type="button"
+                    aria-label={`View ${workspace.name} in My Workspaces`}
+                    onClick={() => setActivePage('My Workspaces')}
+                  >
                     <div className="workspace-preview"><Sparkles size={20} /></div>
                     <h3>{workspace.name}</h3>
-                    <p>Updated locally</p>
-                  </article>
+                    <p>Updated {new Date(workspace.updatedAt).toLocaleDateString()}</p>
+                  </button>
                 ))}
+              </div>
+            ) : dashboardQuery ? (
+              <div className="empty-state">
+                <h3>No matching workspaces</h3>
+                <p>Try a different search, or clear the search field to see recent workspaces.</p>
               </div>
             ) : (
               <div className="empty-state">
                 <div className="empty-icon"><Boxes size={24} /></div>
                 <h3>Create your first workspace</h3>
                 <p>Bring together the apps, websites, files, and folders you use for a task.</p>
-                <button className="secondary-button" type="button">
+                <button className="secondary-button" type="button" onClick={() => openWorkspaceEditor()}>
                   <Plus size={16} />
                   Create workspace
                 </button>
