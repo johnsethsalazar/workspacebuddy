@@ -44,6 +44,8 @@ describe('open application snapshots', () => {
         processId: 20,
         windowHandle: '1001',
         iconDataUrl: 'data:image/png;base64,abc',
+        tabTitles: [],
+        tabCaptureError: null,
       },
       {
         name: 'Google Chrome',
@@ -53,6 +55,8 @@ describe('open application snapshots', () => {
         processId: 20,
         windowHandle: '1002',
         iconDataUrl: null,
+        tabTitles: [],
+        tabCaptureError: null,
       },
     ])
   })
@@ -72,6 +76,8 @@ describe('open application snapshots', () => {
         processId: 20,
         windowHandle: '2001',
         iconDataUrl: null,
+        tabTitles: [],
+        tabCaptureError: null,
       },
     ])
   })

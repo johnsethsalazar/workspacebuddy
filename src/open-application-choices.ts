@@ -6,9 +6,14 @@ export interface OpenApplicationChoice {
   processId: number
   windowHandle: string
   iconDataUrl: string | null
+  tabTitles: string[]
+  tabCaptureError: string | null
 }
 
 export function getOpenApplicationIdentity(application: OpenApplicationChoice) {
+  const windowHandle = application.windowHandle.trim()
+  if (windowHandle) return `window:${application.processId}:${windowHandle}`
+
   const uri = application.uri?.trim().toLowerCase()
   if (uri) return `uri:${uri}`
 
@@ -33,6 +38,9 @@ export function getOpenApplicationChoices(
   }
 
   return [...uniqueApplications.values()].sort((a, b) =>
-    a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
+    a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+      || a.windowTitle.localeCompare(b.windowTitle, undefined, { sensitivity: 'base' })
+      || a.processId - b.processId
+      || a.windowHandle.localeCompare(b.windowHandle, undefined, { numeric: true }),
   )
 }

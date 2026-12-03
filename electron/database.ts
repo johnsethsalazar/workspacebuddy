@@ -61,6 +61,10 @@ export interface WorkspaceResource {
   launchDelayMs: number
   arguments: string
   workingDirectory: string | null
+  capturedWindowId: string | null
+  capturedWindowTitle: string | null
+  capturedTabTitles: string[]
+  capturedTabCaptureError: string | null
   isAvailable: boolean
 }
 
@@ -200,6 +204,10 @@ export class DatabaseService {
         launch_delay_ms INTEGER NOT NULL DEFAULT 0,
         launch_arguments TEXT NOT NULL DEFAULT '',
         working_directory TEXT,
+        captured_window_id TEXT,
+        captured_window_title TEXT,
+        captured_tab_titles TEXT NOT NULL DEFAULT '[]',
+        captured_tab_capture_error TEXT,
         FOREIGN KEY (workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
         FOREIGN KEY (application_id) REFERENCES applications(id) ON DELETE SET NULL
       );
@@ -320,6 +328,18 @@ export class DatabaseService {
     }
     for (const [column, sql] of Object.entries(workspaceMigrations)) {
       if (!existingWorkspaceColumns.has(column)) this.db.exec(sql)
+    }
+
+    const workspaceResourceColumns = this.db.prepare('PRAGMA table_info(workspace_resources)').all() as Array<{ name: string }>
+    const existingWorkspaceResourceColumns = new Set(workspaceResourceColumns.map((column) => column.name))
+    const workspaceResourceMigrations: Record<string, string> = {
+      captured_window_id: 'ALTER TABLE workspace_resources ADD COLUMN captured_window_id TEXT',
+      captured_window_title: 'ALTER TABLE workspace_resources ADD COLUMN captured_window_title TEXT',
+      captured_tab_titles: "ALTER TABLE workspace_resources ADD COLUMN captured_tab_titles TEXT NOT NULL DEFAULT '[]'",
+      captured_tab_capture_error: 'ALTER TABLE workspace_resources ADD COLUMN captured_tab_capture_error TEXT',
+    }
+    for (const [column, sql] of Object.entries(workspaceResourceMigrations)) {
+      if (!existingWorkspaceResourceColumns.has(column)) this.db.exec(sql)
     }
 
     const resourceColumns = this.db.prepare('PRAGMA table_info(resources)').all() as Array<{ name: string }>
@@ -922,6 +942,10 @@ export class DatabaseService {
         wr.path_or_url AS pathOrUrl, wr.group_name AS groupName,
         wr.position, wr.launch_delay_ms AS launchDelayMs,
         wr.launch_arguments AS arguments,
+        wr.captured_window_id AS capturedWindowId,
+        wr.captured_window_title AS capturedWindowTitle,
+        wr.captured_tab_titles AS capturedTabTitlesJson,
+        wr.captured_tab_capture_error AS capturedTabCaptureError,
         wr.working_directory AS workingDirectory,
         a.executable_path AS executablePath,
         a.uri AS applicationUri
@@ -929,7 +953,13 @@ export class DatabaseService {
       LEFT JOIN applications a ON a.id = wr.application_id
       WHERE wr.workspace_id = ?
       ORDER BY wr.position ASC, wr.id ASC
-    `).all(workspaceId) as Array<WorkspaceResource & { executablePath: string | null; applicationUri: string | null }>
+    `).all(workspaceId) as Array<
+      Omit<WorkspaceResource, 'capturedTabTitles'> & {
+        capturedTabTitlesJson: string
+        executablePath: string | null
+        applicationUri: string | null
+      }
+    >
 
     return rows.map((row) => ({
       id: row.id,
@@ -942,6 +972,10 @@ export class DatabaseService {
       launchDelayMs: row.launchDelayMs,
       arguments: row.arguments,
       workingDirectory: row.workingDirectory,
+      capturedWindowId: row.capturedWindowId,
+      capturedWindowTitle: row.capturedWindowTitle,
+      capturedTabTitles: JSON.parse(row.capturedTabTitlesJson) as string[],
+      capturedTabCaptureError: row.capturedTabCaptureError,
       isAvailable: row.kind === 'application'
         ? Boolean(row.executablePath ? fs.existsSync(row.executablePath) : row.applicationUri)
         : row.kind === 'website'
@@ -1023,6 +1057,10 @@ export class DatabaseService {
       launchDelayMs?: number
       arguments?: string
       workingDirectory?: string
+      capturedWindowId?: string
+      capturedWindowTitle?: string
+      capturedTabTitles?: string[]
+      capturedTabCaptureError?: string
     }>,
   ): WorkspaceRecord {
     const workspace = this.getWorkspace(workspaceId)
@@ -1033,8 +1071,10 @@ export class DatabaseService {
       const insert = this.db.prepare(`
         INSERT INTO workspace_resources (
           workspace_id, application_id, kind, name, path_or_url, group_name,
-          position, launch_delay_ms, launch_arguments, working_directory
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          position, launch_delay_ms, launch_arguments, working_directory,
+          captured_window_id, captured_window_title, captured_tab_titles,
+          captured_tab_capture_error
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       resources.forEach((resource, index) => {
         insert.run(
@@ -1048,6 +1088,10 @@ export class DatabaseService {
           Math.max(0, resource.launchDelayMs || 0),
           resource.arguments?.trim() || '',
           resource.workingDirectory?.trim() || null,
+          resource.capturedWindowId?.trim() || null,
+          resource.capturedWindowTitle?.trim() || null,
+          JSON.stringify(resource.capturedTabTitles ?? []),
+          resource.capturedTabCaptureError?.trim() || null,
         )
       })
       this.db.prepare('UPDATE workspaces SET updated_at = ? WHERE id = ?')

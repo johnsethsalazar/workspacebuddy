@@ -613,7 +613,11 @@ app.whenReady().then(() => {
         executablePath?: string | null
         uri?: string | null
         windowTitle: string
+        processId?: number
+        windowHandle?: string
         iconDataUrl?: string | null
+        tabTitles?: string[]
+        tabCaptureError?: string | null
       }>
     }
     if (!value.name.trim()) throw new Error('Workspace name is required')
@@ -621,7 +625,7 @@ app.whenReady().then(() => {
       throw new Error('No open applications to save')
     }
 
-    const uniqueApplications = new Map<string, (typeof value.applications)[number]>()
+    const uniqueWindows = new Map<string, (typeof value.applications)[number]>()
     value.applications.forEach((openApplication) => {
       if (!openApplication?.name?.trim()) return
       const uri = openApplication.uri?.trim() || null
@@ -631,16 +635,25 @@ app.whenReady().then(() => {
       const executablePath = openApplication.executablePath?.trim() || null
       if (!uri && (!executablePath || !fs.existsSync(executablePath))) return
 
-      const key = uri
+      const launchTargetKey = uri
         ? `uri:${uri.toLowerCase()}`
         : `path:${path.normalize(executablePath!).toLowerCase()}`
-      if (!uniqueApplications.has(key)) uniqueApplications.set(key, openApplication)
+      const windowKey = openApplication.windowHandle?.trim()
+        ? `window:${openApplication.processId ?? 0}:${openApplication.windowHandle.trim()}`
+        : launchTargetKey
+      if (!uniqueWindows.has(windowKey)) uniqueWindows.set(windowKey, openApplication)
     })
-    if (uniqueApplications.size === 0) throw new Error('No valid application launch targets were available')
+    if (uniqueWindows.size === 0) throw new Error('No valid application launch targets were available')
+    const applicationCount = new Set(Array.from(uniqueWindows.values(), (openApplication) => {
+      const uri = openApplication.uri?.trim().toLowerCase()
+      return uri
+        ? `uri:${uri}`
+        : `path:${path.normalize(openApplication.executablePath!.trim()).toLowerCase()}`
+    })).size
 
     const workspace = database?.upsertWorkspace({
       name: value.name.trim(),
-      description: `Saved from ${value.applications.length} currently open window(s) across ${uniqueApplications.size} application(s).`,
+      description: `Saved from ${uniqueWindows.size} currently open window(s) across ${applicationCount} application(s).`,
       category: 'Captured Session',
       color: '#6366f1',
       tags: 'Captured, Open Applications',
@@ -651,14 +664,14 @@ app.whenReady().then(() => {
     if (!workspace) throw new Error('Unable to create workspace')
 
     const resources: Parameters<DatabaseService['replaceWorkspaceResources']>[1] = []
-    Array.from(uniqueApplications.values()).forEach((openApplication, index) => {
+    Array.from(uniqueWindows.values()).forEach((openApplication, index) => {
       if (!openApplication.name?.trim()) return
       const application = database?.upsertApplication({
         name: openApplication.name.trim(),
         executablePath: openApplication.uri ? null : openApplication.executablePath?.trim() || null,
         uri: openApplication.uri?.trim() || null,
         publisher: null,
-        description: `Previously captured window: ${openApplication.windowTitle?.trim() || 'Untitled'}`,
+        description: 'Captured from a currently open window.',
         category: 'Captured Session',
         tags: 'Open Applications',
         source: 'open-session',
@@ -670,12 +683,21 @@ app.whenReady().then(() => {
           applicationId: application.id,
           kind: 'application',
           name: application.name,
-          pathOrUrl: application.executablePath ?? undefined,
           groupName: 'Currently Open',
           position: index,
           launchDelayMs: 500,
           arguments: application.arguments,
           workingDirectory: application.workingDirectory ?? undefined,
+          capturedWindowId: openApplication.windowHandle?.trim()
+            ? `window:${openApplication.processId ?? 0}:${openApplication.windowHandle.trim()}`
+            : undefined,
+          capturedWindowTitle: openApplication.windowTitle?.trim() || 'Untitled window',
+          capturedTabTitles: Array.isArray(openApplication.tabTitles)
+            ? openApplication.tabTitles.filter((title): title is string =>
+              typeof title === 'string' && Boolean(title.trim()),
+            ).map((title) => title.trim())
+            : [],
+          capturedTabCaptureError: openApplication.tabCaptureError?.trim() || undefined,
         })
       }
     })

@@ -14,12 +14,14 @@ function openApplication(overrides: Partial<OpenApplicationChoice>): OpenApplica
     processId: 100,
     windowHandle: '1',
     iconDataUrl: null,
+    tabTitles: [],
+    tabCaptureError: null,
     ...overrides,
   }
 }
 
 describe('open application choices', () => {
-  it('deduplicates multiple windows by launch target and keeps distinct packaged apps', () => {
+  it('keeps multiple windows for the same launch target and deduplicates repeated window handles', () => {
     const editor = openApplication({
       name: 'Code',
       executablePath: 'C:\\Apps\\Code.exe',
@@ -32,32 +34,41 @@ describe('open application choices', () => {
       processId: 101,
       iconDataUrl: 'data:image/png;base64,abc',
     })
+    const repeatedEditorWindow = openApplication({
+      ...duplicateEditorWindow,
+    })
     const settings = openApplication({
       uri: 'workspacebuddy-appx:windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel',
+      windowHandle: '3',
     })
     const calculator = openApplication({
       name: 'Calculator',
       uri: 'workspacebuddy-appx:microsoft.windowscalculator_8wekyb3d8bbwe!app',
+      windowHandle: '4',
     })
 
     const choices = getOpenApplicationChoices([
       editor,
       duplicateEditorWindow,
+      repeatedEditorWindow,
       settings,
       calculator,
     ])
 
-    expect(choices.map(({ name }) => name)).toEqual(['Calculator', 'Code', 'Settings'])
-    expect(choices.find(({ name }) => name === 'Code')?.iconDataUrl).toBe('data:image/png;base64,abc')
+    expect(choices.map(({ name }) => name)).toEqual(['Calculator', 'Code', 'Code', 'Settings'])
+    expect(choices.filter(({ name }) => name === 'Code').map(({ windowHandle }) => windowHandle))
+      .toEqual(['2', '1'])
+    expect(choices.find(({ windowHandle }) => windowHandle === '2')?.iconDataUrl)
+      .toBe('data:image/png;base64,abc')
   })
 
-  it('uses the packaged URI as the identity when the host executable is not the app', () => {
+  it('uses a window identity for packaged apps so their separate windows remain distinct', () => {
     const application = openApplication({
       uri: 'workspacebuddy-appx:windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel',
     })
 
     expect(getOpenApplicationIdentity(application)).toBe(
-      'uri:workspacebuddy-appx:windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel',
+      'window:100:1',
     )
   })
 })

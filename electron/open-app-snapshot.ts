@@ -4,6 +4,43 @@ import { getWindowsPackagedApplicationId, WINDOWS_PACKAGED_APP_URI_PREFIX } from
 
 const execFileAsync = promisify(execFile)
 
+function cleanDisplayText(value: unknown): string {
+  return typeof value === 'string'
+    ? value.replace(/[\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim()
+    : ''
+}
+
+function escapeRawJsonControlCharacters(json: string): string {
+  let insideString = false
+  let escaped = false
+  let output = ''
+
+  for (const character of json) {
+    if (insideString && escaped) {
+      output += character
+      escaped = false
+      continue
+    }
+    if (insideString && character === '\\') {
+      output += character
+      escaped = true
+      continue
+    }
+    if (character === '"') {
+      insideString = !insideString
+      output += character
+      continue
+    }
+    if (insideString && character.charCodeAt(0) < 0x20) {
+      output += `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`
+      continue
+    }
+    output += character
+  }
+
+  return output
+}
+
 export interface OpenApplication {
   name: string
   executablePath: string
@@ -12,6 +49,8 @@ export interface OpenApplication {
   processId: number
   windowHandle: string
   iconDataUrl: string | null
+  tabTitles: string[]
+  tabCaptureError: string | null
 }
 
 type PowerShellWindow = {
@@ -25,6 +64,8 @@ type PowerShellWindow = {
   ProcessId?: unknown
   WindowHandle?: unknown
   IconDataUrl?: unknown
+  TabTitles?: unknown
+  TabCaptureError?: unknown
   name?: unknown
   executablePath?: unknown
   uri?: unknown
@@ -32,6 +73,8 @@ type PowerShellWindow = {
   processId?: unknown
   windowHandle?: unknown
   iconDataUrl?: unknown
+  tabTitles?: unknown
+  tabCaptureError?: unknown
 }
 
 export function normalizeOpenApplications(
@@ -51,14 +94,16 @@ export function normalizeOpenApplications(
     const pidValue = row.ProcessId ?? row.processId
     const handleValue = row.WindowHandle ?? row.windowHandle
     const iconValue = row.IconDataUrl ?? row.iconDataUrl
-    const name = typeof nameValue === 'string' ? nameValue.trim() : ''
-    const executablePath = typeof pathValue === 'string' ? pathValue.trim() : ''
-    const uriCandidate = typeof uriValue === 'string' ? uriValue.trim() : ''
+    const tabTitlesValue = row.TabTitles ?? row.tabTitles
+    const tabCaptureErrorValue = row.TabCaptureError ?? row.tabCaptureError
+    const name = cleanDisplayText(nameValue)
+    const executablePath = cleanDisplayText(pathValue)
+    const uriCandidate = cleanDisplayText(uriValue)
     const packagedAppId = getWindowsPackagedApplicationId(uriCandidate)
     const uri = packagedAppId
       ? `${WINDOWS_PACKAGED_APP_URI_PREFIX}${packagedAppId}`
       : null
-    const windowTitle = typeof titleValue === 'string' ? titleValue.trim() : ''
+    const windowTitle = cleanDisplayText(titleValue)
     const processId = typeof pidValue === 'number' ? pidValue : Number(pidValue)
 
     if (!name || !Number.isInteger(processId) || processId === currentProcessId) continue
@@ -74,6 +119,14 @@ export function normalizeOpenApplications(
         : String(index),
       iconDataUrl: typeof iconValue === 'string' && iconValue.startsWith('data:image/')
         ? iconValue
+        : null,
+      tabTitles: Array.isArray(tabTitlesValue)
+        ? tabTitlesValue.filter((title): title is string =>
+          typeof title === 'string' && Boolean(cleanDisplayText(title)),
+        ).map(cleanDisplayText)
+        : [],
+      tabCaptureError: cleanDisplayText(tabCaptureErrorValue)
+        ? cleanDisplayText(tabCaptureErrorValue)
         : null,
     })
   }
@@ -187,6 +240,12 @@ public static class WorkspaceBuddyTaskbarWindows {
 '@
 Add-Type -TypeDefinition $csharp -ErrorAction Stop
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$tabItemCondition = [System.Windows.Automation.PropertyCondition]::new(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::TabItem
+)
 $startApps = @(Get-StartApps -ErrorAction SilentlyContinue)
 $appxPackages = @(Get-AppxPackage -ErrorAction SilentlyContinue)
 $uwpCache = @{}
@@ -328,6 +387,29 @@ $apps = @(
       $iconCache[$iconCacheKey] = $iconDataUrl
     }
 
+    $tabTitles = @()
+    $tabCaptureError = $null
+    try {
+      $windowElement = [System.Windows.Automation.AutomationElement]::FromHandle(
+        [IntPtr]([Int64]$window.WindowHandle)
+      )
+      if ($null -eq $windowElement) { throw 'Windows accessibility returned no window element.' }
+      $tabItems = $windowElement.FindAll(
+        [System.Windows.Automation.TreeScope]::Descendants,
+        $tabItemCondition
+      )
+      $tabTitles = @(
+        for ($tabIndex = 0; $tabIndex -lt $tabItems.Count; $tabIndex++) {
+          $tabTitle = $tabItems[$tabIndex].Current.Name
+          if ($tabTitle -and $tabTitle.Trim()) {
+            $tabTitle.Trim()
+          }
+        }
+      )
+    } catch {
+      $tabCaptureError = $_.Exception.Message
+    }
+
     $launchPath = $executablePath
     if ($process.ProcessName -eq 'ApplicationFrameHost') { $launchPath = '' }
     [PSCustomObject]@{
@@ -338,6 +420,8 @@ $apps = @(
       ProcessId = $window.ProcessId
       WindowHandle = $window.WindowHandle
       IconDataUrl = $iconCache[$iconCacheKey]
+      TabTitles = @($tabTitles)
+      TabCaptureError = $tabCaptureError
       ProcessName = $process.ProcessName
     }
   }
@@ -367,7 +451,7 @@ ConvertTo-Json -InputObject $apps -Compress -Depth 3
 
     const trimmed = stdout.trim()
     if (!trimmed) return []
-    return normalizeOpenApplications(JSON.parse(trimmed))
+    return normalizeOpenApplications(JSON.parse(escapeRawJsonControlCharacters(trimmed)))
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
     throw new Error(`Unable to capture taskbar applications: ${detail}`)

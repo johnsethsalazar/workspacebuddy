@@ -90,6 +90,8 @@ export interface OpenApplication {
   processId: number
   windowHandle: string
   iconDataUrl: string | null
+  tabTitles: string[]
+  tabCaptureError: string | null
 }
 
 export interface WorkspaceSchedule {
@@ -189,6 +191,10 @@ export interface WorkspaceResource {
   launchDelayMs: number
   arguments: string
   workingDirectory: string | null
+  capturedWindowId: string | null
+  capturedWindowTitle: string | null
+  capturedTabTitles: string[]
+  capturedTabCaptureError: string | null
   isAvailable: boolean
 }
 
@@ -202,6 +208,10 @@ export interface WorkspaceResourceInput {
   launchDelayMs?: number
   arguments?: string
   workingDirectory?: string
+  capturedWindowId?: string
+  capturedWindowTitle?: string
+  capturedTabTitles?: string[]
+  capturedTabCaptureError?: string
 }
 
 export interface WorkspaceRecord {
