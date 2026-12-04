@@ -70,6 +70,22 @@ describe('open application snapshot normalization', () => {
     ])
   })
 
+  it('removes volatile browser memory labels from accessible tab titles', () => {
+    const [application] = normalizeOpenApplications([{
+      Name: 'Google Chrome',
+      ExecutablePath: 'C:\\Apps\\chrome.exe',
+      WindowTitle: 'Research',
+      ProcessId: 401,
+      WindowHandle: '256',
+      TabTitles: [
+        'Documentation - Memory usage - 504 MB',
+        'Dashboard - High memory usage - 1.2 GB',
+      ],
+    }], 999)
+
+    expect(application.tabTitles).toEqual(['Documentation', 'Dashboard'])
+  })
+
   it('cleans control characters returned by accessibility providers', () => {
     const [application] = normalizeOpenApplications([{
       Name: 'Chrome\u0013',

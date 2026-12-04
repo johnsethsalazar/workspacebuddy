@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  findOpenApplicationMatch,
   getOpenApplicationChoices,
   getOpenApplicationIdentity,
   type OpenApplicationChoice,
@@ -70,5 +71,39 @@ describe('open application choices', () => {
     expect(getOpenApplicationIdentity(application)).toBe(
       'window:100:1',
     )
+  })
+
+  it('matches workspace windows by identity or unique title without guessing between windows', () => {
+    const firstWindow = openApplication({
+      executablePath: 'C:\\Apps\\Chrome.exe',
+      windowTitle: 'Research',
+      windowHandle: '256',
+    })
+    const secondWindow = openApplication({
+      executablePath: 'C:\\Apps\\Chrome.exe',
+      windowTitle: 'Planning',
+      windowHandle: '512',
+    })
+
+    expect(findOpenApplicationMatch(
+      [firstWindow, secondWindow],
+      getOpenApplicationIdentity(secondWindow),
+      'Research',
+    )).toBe(secondWindow)
+    expect(findOpenApplicationMatch(
+      [firstWindow, secondWindow],
+      null,
+      'Planning',
+    )).toBe(secondWindow)
+    expect(findOpenApplicationMatch(
+      [firstWindow, secondWindow],
+      null,
+      'Missing window',
+    )).toBeUndefined()
+    expect(findOpenApplicationMatch(
+      [firstWindow, { ...firstWindow, windowHandle: '768' }],
+      null,
+      'Research',
+    )).toBeUndefined()
   })
 })

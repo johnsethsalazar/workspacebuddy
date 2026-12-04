@@ -4,10 +4,54 @@ import { getWindowsPackagedApplicationId, WINDOWS_PACKAGED_APP_URI_PREFIX } from
 
 const execFileAsync = promisify(execFile)
 
+const accessibilityTabHelpers = String.raw`
+function Normalize-TabTitle([string]$title) {
+  $normalized = [regex]::Replace($title, '\s+', ' ').Trim()
+  return [regex]::Replace(
+    $normalized,
+    '\s+-\s+(?:high\s+)?memory usage\s+-\s+[\d.]+\s*(?:kb|mb|gb)\s*$',
+    '',
+    [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+  ).Trim()
+}
+function Get-ApplicationTabItems($windowElement, [string]$processName) {
+  $tabCondition = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::TabItem
+  )
+  $items = $windowElement.FindAll(
+    [System.Windows.Automation.TreeScope]::Descendants,
+    $tabCondition
+  )
+  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+  $actualTabs = @(
+    for ($index = 0; $index -lt $items.Count; $index++) {
+      $item = $items[$index]
+      $parent = $walker.GetParent($item)
+      if ($processName -in @('chrome', 'msedge', 'brave', 'vivaldi', 'opera')) {
+        if ($parent.Current.ControlType -eq [System.Windows.Automation.ControlType]::Tab -and
+          $parent.Current.ClassName -eq 'TabContainer') { $item }
+      } elseif ($processName -eq 'notepad') {
+        if ($parent.Current.AutomationId -eq 'TabListView') { $item }
+      } else {
+        $item
+      }
+    }
+  )
+  return $actualTabs
+}
+`
+
 function cleanDisplayText(value: unknown): string {
   return typeof value === 'string'
     ? value.replace(/[\u0000-\u001F]/g, ' ').replace(/\s+/g, ' ').trim()
     : ''
+}
+
+function normalizeAccessibleTabTitle(value: unknown): string {
+  return cleanDisplayText(value)
+    .replace(/\s+-\s+(?:high\s+)?memory usage\s+-\s+[\d.]+\s*(?:kb|mb|gb)\s*$/i, '')
+    .trim()
 }
 
 function escapeRawJsonControlCharacters(json: string): string {
@@ -92,11 +136,19 @@ export async function activateOpenApplication(
 
   const script = `
 $ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding -ArgumentList $false
+[Console]::OutputEncoding = $utf8
+$OutputEncoding = $utf8
+trap {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
+}
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 public static class WorkspaceBuddyWindowActivation {
   [DllImport("user32.dll")]
   public static extern bool IsWindow(IntPtr window);
@@ -110,6 +162,8 @@ public static class WorkspaceBuddyWindowActivation {
   public static extern bool BringWindowToTop(IntPtr window);
   [DllImport("user32.dll")]
   public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")]
+  public static extern void SwitchToThisWindow(IntPtr window, bool altTab);
   [DllImport("kernel32.dll")]
   public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")]
@@ -133,11 +187,17 @@ public static class WorkspaceBuddyWindowActivation {
     bool attachedTarget = targetThread != 0 && targetThread != currentThread &&
       AttachThreadInput(currentThread, targetThread, true);
     try {
-      BringWindowToTop(window);
-      bool activated = SetForegroundWindow(window);
-      SetActiveWindow(window);
-      SetFocus(window);
-      return activated || GetForegroundWindow() == window;
+      for (int attempt = 0; attempt < 5; attempt++) {
+        BringWindowToTop(window);
+        SetForegroundWindow(window);
+        SetActiveWindow(window);
+        SetFocus(window);
+        if (GetForegroundWindow() == window) return true;
+        Thread.Sleep(100);
+      }
+      SwitchToThisWindow(window, true);
+      Thread.Sleep(100);
+      return GetForegroundWindow() == window;
     } finally {
       if (attachedTarget) AttachThreadInput(currentThread, targetThread, false);
       if (attachedForeground) AttachThreadInput(currentThread, foregroundThread, false);
@@ -154,29 +214,31 @@ $actualProcessId = 0
 if ($actualProcessId -ne ${processId}) {
   throw 'The selected window is no longer owned by that application.'
 }
+[void][WorkspaceBuddyWindowActivation]::ShowWindowAsync($windowHandle, 9)
+Start-Sleep -Milliseconds 100
 $window = [System.Windows.Automation.AutomationElement]::FromHandle($windowHandle)
 if ($null -eq $window) { throw 'Windows accessibility could not access the selected window.' }
-$activated = [WorkspaceBuddyWindowActivation]::Activate($windowHandle)
+if (-not [WorkspaceBuddyWindowActivation]::IsWindow($windowHandle)) {
+  throw 'The selected window closed before it could be activated.'
+}
 $message = 'Window activated.'
 ${tabIndex === undefined ? '' : `
-$tabCondition = [System.Windows.Automation.PropertyCondition]::new(
-  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-  [System.Windows.Automation.ControlType]::TabItem
-)
-$tabs = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCondition)
+${accessibilityTabHelpers}
+$processName = (Get-Process -Id ${processId} -ErrorAction Stop).ProcessName
+$tabs = @(Get-ApplicationTabItems $window $processName)
 $tab = $null
-$requestedTabTitle = [System.Text.Encoding]::UTF8.GetString(
+$requestedTabTitle = Normalize-TabTitle ([System.Text.Encoding]::UTF8.GetString(
   [Convert]::FromBase64String('${expectedTabTitle ?? ''}')
-)
+))
 if (${tabIndex} -lt $tabs.Count) {
-  $indexedTitle = [regex]::Replace([string]$tabs[${tabIndex}].Current.Name, '\\s+', ' ').Trim()
-  if ($indexedTitle -ceq $requestedTabTitle) { $tab = $tabs[${tabIndex}] }
+  $indexedTitle = Normalize-TabTitle ([string]$tabs[${tabIndex}].Current.Name)
+  if ($indexedTitle -ieq $requestedTabTitle) { $tab = $tabs[${tabIndex}] }
 }
 if ($null -eq $tab) {
   $matchingTabs = @(
     for ($index = 0; $index -lt $tabs.Count; $index++) {
-      $currentTitle = [regex]::Replace([string]$tabs[$index].Current.Name, '\\s+', ' ').Trim()
-      if ($currentTitle -ceq $requestedTabTitle) { $tabs[$index] }
+      $currentTitle = Normalize-TabTitle ([string]$tabs[$index].Current.Name)
+      if ($currentTitle -ieq $requestedTabTitle) { $tabs[$index] }
     }
   )
   if ($matchingTabs.Count -eq 1) {
@@ -218,13 +280,10 @@ if (-not [bool]$tab.GetCurrentPropertyValue(
   throw 'Windows did not select the requested tab.'
 }
 try { $tab.SetFocus() } catch {}
-$activated = [WorkspaceBuddyWindowActivation]::Activate($windowHandle)
 $message = 'Tab activated.'
 `}
+$activated = [WorkspaceBuddyWindowActivation]::Activate($windowHandle)
 if (-not $activated) { throw 'Windows did not allow the selected window to be brought to the foreground.' }
-if ([WorkspaceBuddyWindowActivation]::GetForegroundWindow() -ne $windowHandle) {
-  throw 'Windows did not bring the selected window to the foreground.'
-}
 [PSCustomObject]@{ Success = $true; Message = $message } | ConvertTo-Json -Compress
 `
 
@@ -243,8 +302,14 @@ if ([WorkspaceBuddyWindowActivation]::GetForegroundWindow() -ne $windowHandle) {
     }
     return { success: true, message: result.Message }
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    throw new Error(`Unable to activate the selected window: ${detail}`)
+    const processError = error as Error & { stderr?: string }
+    const detail = processError.stderr?.trim().split(/\r?\n/).filter(Boolean).pop()
+    if (detail) throw new Error(`Unable to activate the selected window: ${detail}`)
+    const message = error instanceof Error ? error.message : String(error)
+    if (/timed out/i.test(message)) {
+      throw new Error('Unable to activate the selected window: Windows accessibility timed out.')
+    }
+    throw new Error('Unable to activate the selected window. It may have closed or Windows may have blocked the activation.')
   }
 }
 
@@ -318,7 +383,7 @@ export function normalizeOpenApplications(
       tabTitles: Array.isArray(tabTitlesValue)
         ? tabTitlesValue.filter((title): title is string =>
           typeof title === 'string' && Boolean(cleanDisplayText(title)),
-        ).map(cleanDisplayText)
+        ).map(normalizeAccessibleTabTitle)
         : [],
       tabCaptureError: cleanDisplayText(tabCaptureErrorValue)
         ? cleanDisplayText(tabCaptureErrorValue)
@@ -335,6 +400,9 @@ export function normalizeOpenApplications(
 export async function captureOpenApplications(): Promise<OpenApplication[]> {
   const script = `
 $ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding -ArgumentList $false
+[Console]::OutputEncoding = $utf8
+$OutputEncoding = $utf8
 $excludedProcessId = ${process.pid}
 $csharp = @'
 using System;
@@ -437,13 +505,11 @@ Add-Type -TypeDefinition $csharp -ErrorAction Stop
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-$tabItemCondition = [System.Windows.Automation.PropertyCondition]::new(
-  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-  [System.Windows.Automation.ControlType]::TabItem
-)
 $startApps = @(Get-StartApps -ErrorAction SilentlyContinue)
 $appxPackages = @(Get-AppxPackage -ErrorAction SilentlyContinue)
 $uwpCache = @{}
+
+${accessibilityTabHelpers}
 
 function Convert-IconToDataUrl($icon) {
   if ($null -eq $icon) { return $null }
@@ -589,13 +655,10 @@ $apps = @(
         [IntPtr]([Int64]$window.WindowHandle)
       )
       if ($null -eq $windowElement) { throw 'Windows accessibility returned no window element.' }
-      $tabItems = $windowElement.FindAll(
-        [System.Windows.Automation.TreeScope]::Descendants,
-        $tabItemCondition
-      )
+      $tabItems = @(Get-ApplicationTabItems $windowElement $process.ProcessName)
       $tabTitles = @(
         for ($tabIndex = 0; $tabIndex -lt $tabItems.Count; $tabIndex++) {
-          $tabTitle = $tabItems[$tabIndex].Current.Name
+          $tabTitle = Normalize-TabTitle ([string]$tabItems[$tabIndex].Current.Name)
           if ($tabTitle -and $tabTitle.Trim()) {
             $tabTitle.Trim()
           }

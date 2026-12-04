@@ -32,7 +32,11 @@ import {
 import { reorderItems } from './reorder-items.ts'
 import { isUsefulApplication } from './application-filter.ts'
 import { getNextScheduleRun } from './schedule-utils.ts'
-import { getOpenApplicationChoices, getOpenApplicationIdentity } from './open-application-choices.ts'
+import {
+  findOpenApplicationMatch,
+  getOpenApplicationChoices,
+  getOpenApplicationIdentity,
+} from './open-application-choices.ts'
 
 interface DashboardData {
   workspaces: Array<{ id: number; name: string; updatedAt: string }>
@@ -1315,20 +1319,11 @@ export default function App() {
         : Boolean(application.executablePath) &&
           candidate.executablePath.toLowerCase() === application.executablePath?.toLowerCase(),
     )
-    if (resource.capturedWindowId) {
-      const capturedWindow = candidates.find((candidate) =>
-        getOpenApplicationIdentity(candidate) === resource.capturedWindowId,
-      )
-      if (capturedWindow) return capturedWindow
-    }
-    const capturedWindowTitle = resource.capturedWindowTitle?.toLowerCase()
-    if (capturedWindowTitle) {
-      const titleMatch = candidates.find((candidate) =>
-        candidate.windowTitle.toLowerCase() === capturedWindowTitle,
-      )
-      if (titleMatch) return titleMatch
-    }
-    return candidates[0]
+    return findOpenApplicationMatch(
+      candidates,
+      resource.capturedWindowId,
+      resource.capturedWindowTitle,
+    )
   }
 
   function showWorkspaceResourceTabDetails(

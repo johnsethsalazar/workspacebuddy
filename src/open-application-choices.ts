@@ -23,6 +23,31 @@ export function getOpenApplicationIdentity(application: OpenApplicationChoice) {
   return `name:${application.name.trim().toLowerCase()}`
 }
 
+export function findOpenApplicationMatch(
+  candidates: OpenApplicationChoice[],
+  capturedWindowId?: string | null,
+  capturedWindowTitle?: string | null,
+): OpenApplicationChoice | undefined {
+  if (capturedWindowId) {
+    const identityMatches = candidates.filter(
+      (candidate) => getOpenApplicationIdentity(candidate) === capturedWindowId,
+    )
+    if (identityMatches.length === 1) return identityMatches[0]
+    if (identityMatches.length > 1) return undefined
+  }
+
+  if (capturedWindowTitle) {
+    const normalizedTitle = capturedWindowTitle.toLowerCase()
+    const titleMatches = candidates.filter(
+      (candidate) => candidate.windowTitle.toLowerCase() === normalizedTitle,
+    )
+    if (titleMatches.length === 1) return titleMatches[0]
+    if (titleMatches.length > 1) return undefined
+  }
+
+  return candidates.length === 1 ? candidates[0] : undefined
+}
+
 export function getOpenApplicationChoices(
   applications: OpenApplicationChoice[],
 ): OpenApplicationChoice[] {
