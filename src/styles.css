@@ -976,10 +976,28 @@ h2 {
 .workspace-picker-item:disabled { cursor: default; opacity: 0.55; }
 .workspace-open-app-entry {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 34px;
+  grid-template-columns: minmax(0, 1fr) 34px 34px;
   align-items: stretch;
   gap: 5px;
 }
+.workspace-open-app-link {
+  display: grid;
+  width: 34px;
+  min-height: 48px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: #a99df4;
+  background: #20232a;
+  cursor: pointer;
+}
+.workspace-open-app-link:hover:not(:disabled),
+.workspace-open-app-link:focus-visible {
+  border-color: rgba(139, 124, 246, 0.48);
+  color: #d0caff;
+  background: #252833;
+}
+.workspace-open-app-link:disabled { opacity: 0.55; cursor: wait; }
 .workspace-open-app-details {
   display: grid;
   width: 34px;
@@ -1104,6 +1122,14 @@ h2 {
   cursor: pointer;
 }
 .resource-captured-details-button:hover { color: #c9c1ff; }
+.resource-open-link {
+  color: #a99df4;
+}
+.resource-open-link:hover:not(:disabled) {
+  border-color: rgba(139, 124, 246, 0.45);
+  color: #d0caff;
+  background: rgba(139, 124, 246, 0.08);
+}
 .resource-group-field { display: grid; min-width: 0; gap: 3px; }
 .resource-group-field span { color: #777d89; font-size: 8px; }
 .resource-group-field input {
@@ -1618,24 +1644,61 @@ h2 {
 }
 .open-app-card {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) 30px;
   align-items: center;
   width: 100%;
   min-height: 62px;
-  gap: 9px;
-  padding: 8px;
+  gap: 5px;
+  padding: 6px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  color: inherit;
   background: rgba(26, 29, 36, 0.82);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.open-app-card:focus-within,
+.open-app-card:hover { border-color: rgba(139, 124, 246, 0.42); background: #22252e; }
+.open-app-card-activate {
+  display: grid;
+  min-width: 0;
+  min-height: 50px;
+  grid-template-columns: 36px minmax(0, 1fr) 14px;
+  align-items: center;
+  gap: 8px;
+  padding: 3px;
+  border: 0;
+  border-radius: 6px;
+  color: #e0e2e8;
+  background: transparent;
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: border-color 120ms ease, background 120ms ease;
 }
-.open-app-card:hover,
-.open-app-card:focus-visible { border-color: rgba(139, 124, 246, 0.5); background: #22252e; }
-.open-app-card:focus-visible { outline: 2px solid rgba(139, 124, 246, 0.45); outline-offset: 2px; }
+.open-app-card-activate:hover,
+.open-app-card-activate:focus-visible { outline: 0; background: rgba(255, 255, 255, 0.035); }
+.open-app-card-activate:focus-visible,
+.open-app-details-button:focus-visible { box-shadow: 0 0 0 2px rgba(139, 124, 246, 0.55); }
+.open-app-card-copy { display: grid; min-width: 0; gap: 3px; }
+.open-app-card-copy strong,
+.open-app-card-copy small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.open-app-card-copy strong { font-size: 11px; }
+.open-app-card-copy small { color: #777d89; font-size: 9px; }
+.open-app-activate-icon { color: #848997; }
+.open-app-details-button {
+  display: grid;
+  width: 30px;
+  height: 32px;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: #9c91e7;
+  background: transparent;
+  cursor: pointer;
+}
+.open-app-details-button:hover { border-color: var(--border); background: #292c35; }
 .open-app-icon {
   display: grid;
   width: 36px;
@@ -1650,22 +1713,8 @@ h2 {
   height: 28px;
   object-fit: contain;
 }
-.open-app-card h3,
-.open-app-card p {
-  overflow: hidden;
-  margin: 0;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.open-app-card h3 { font-size: 11.5px; }
-.open-app-card p {
-  margin-top: 3px;
-  color: #777d89;
-  font-size: 9.5px;
-}
 .open-app-tab-count {
   display: block;
-  margin-top: 5px;
   color: #a99df4;
   font-size: 9px;
 }
@@ -1679,6 +1728,23 @@ h2 {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tab-details-count {
+  display: block;
+  margin-top: 6px;
+  color: #a99df4;
+  font-size: 9px;
+}
+.tab-details-header-actions {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.tab-details-open-window {
+  min-height: 30px;
+  padding: 0 8px;
+  gap: 5px;
+  font-size: 9px;
+}
 .tab-details-limitation {
   margin: 0 0 12px;
   padding: 10px;
@@ -1689,23 +1755,95 @@ h2 {
   font-size: 10px;
   line-height: 1.5;
 }
+.tab-details-error {
+  margin: 0 0 10px;
+  padding: 9px 10px;
+  border: 1px solid rgba(235, 171, 82, 0.25);
+  border-radius: 7px;
+  color: #e0bd88;
+  background: rgba(235, 171, 82, 0.07);
+  font-size: 9.5px;
+  line-height: 1.45;
+}
+.tab-details-search {
+  display: flex;
+  height: 34px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: #858b98;
+  background: #14161b;
+}
+.tab-details-search:focus-within { border-color: rgba(139, 124, 246, 0.55); }
+.tab-details-search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  color: #e0e2e8;
+  background: transparent;
+  font: inherit;
+  font-size: 10px;
+}
+.tab-details-results-count {
+  margin: 9px 2px 6px;
+  color: #777d89;
+  font-size: 9px;
+}
 .tab-details-list {
   display: grid;
-  max-height: min(48vh, 420px);
-  gap: 5px;
+  max-height: min(45vh, 400px);
+  gap: 4px;
   overflow-y: auto;
   margin: 0;
-  padding: 0 4px 0 28px;
+  padding: 0;
+  list-style: none;
 }
 .tab-details-list li {
-  padding: 8px 10px;
-  border: 1px solid var(--border);
+  min-width: 0;
+  overflow: hidden;
   border-radius: 6px;
   color: #d7d9e0;
   background: #20232a;
+}
+.tab-details-open-button {
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: inherit;
+  color: inherit;
+  background: transparent;
+  font: inherit;
   font-size: 10px;
-  line-height: 1.45;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+.tab-details-open-button:hover:not(:disabled),
+.tab-details-open-button:focus-visible {
+  border-color: rgba(139, 124, 246, 0.5);
+  outline: 0;
+  background: #272a34;
+}
+.tab-details-open-button:disabled { opacity: 0.6; cursor: wait; }
+.tab-details-open-button span,
+.tab-details-saved-title {
+  min-width: 0;
   overflow-wrap: anywhere;
+}
+.tab-details-open-button svg { flex: 0 0 auto; color: #a99df4; }
+.tab-details-saved-title {
+  display: block;
+  padding: 9px 10px;
+  font-size: 10px;
+  line-height: 1.4;
 }
 .tab-details-empty {
   margin: 0;

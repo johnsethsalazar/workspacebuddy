@@ -78,6 +78,8 @@ interface WorkspaceBuddyApi {
   }
   openApps: {
     list: () => Promise<OpenApplication[]>
+    activate: (input: { processId: number; windowHandle: string; tabIndex?: number; tabTitle?: string }) =>
+      Promise<{ success: boolean; message: string }>
     saveWorkspace: (name: string, applications: OpenApplication[]) => Promise<WorkspaceRecord>
   }
 }

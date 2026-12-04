@@ -53,6 +53,201 @@ export interface OpenApplication {
   tabCaptureError: string | null
 }
 
+export interface OpenApplicationActivation {
+  success: boolean
+  message: string
+}
+
+export async function activateOpenApplication(
+  processId: number,
+  windowHandle: string,
+  tabIndex?: number,
+  tabTitle?: string,
+): Promise<OpenApplicationActivation> {
+  if (!Number.isSafeInteger(processId) || processId < 1) {
+    throw new Error('Invalid application process ID')
+  }
+  if (!/^(?:0x[0-9a-f]+|\d+)$/i.test(windowHandle)) {
+    throw new Error('Invalid application window handle')
+  }
+  if (tabIndex !== undefined && (!Number.isInteger(tabIndex) || tabIndex < 0)) {
+    throw new Error('Invalid application tab index')
+  }
+  if (tabTitle !== undefined && (
+    typeof tabTitle !== 'string' ||
+    tabTitle.length > 4096 ||
+    cleanDisplayText(tabTitle).length === 0
+  )) {
+    throw new Error('Invalid application tab title')
+  }
+  if (tabIndex !== undefined && tabTitle === undefined) {
+    throw new Error('A tab title is required when activating a tab')
+  }
+  const windowHandleExpression = /^0x/i.test(windowHandle)
+    ? `[IntPtr]([Int64]::Parse('${windowHandle.substring(2)}', [System.Globalization.NumberStyles]::AllowHexSpecifier))`
+    : `[IntPtr]([Int64]${windowHandle})`
+  const expectedTabTitle = tabTitle === undefined
+    ? null
+    : Buffer.from(tabTitle, 'utf8').toString('base64')
+
+  const script = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class WorkspaceBuddyWindowActivation {
+  [DllImport("user32.dll")]
+  public static extern bool IsWindow(IntPtr window);
+  [DllImport("user32.dll")]
+  public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+  [DllImport("user32.dll")]
+  public static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")]
+  public static extern bool ShowWindowAsync(IntPtr window, int command);
+  [DllImport("user32.dll")]
+  public static extern bool BringWindowToTop(IntPtr window);
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetForegroundWindow();
+  [DllImport("kernel32.dll")]
+  public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")]
+  public static extern bool AttachThreadInput(uint attach, uint attachTo, bool attachInput);
+  [DllImport("user32.dll")]
+  public static extern IntPtr SetFocus(IntPtr window);
+  [DllImport("user32.dll")]
+  public static extern IntPtr SetActiveWindow(IntPtr window);
+  public static bool Activate(IntPtr window) {
+    ShowWindowAsync(window, 9);
+    uint windowProcessId;
+    uint targetThread = GetWindowThreadProcessId(window, out windowProcessId);
+    IntPtr foreground = GetForegroundWindow();
+    uint foregroundProcessId;
+    uint foregroundThread = foreground == IntPtr.Zero
+      ? 0
+      : GetWindowThreadProcessId(foreground, out foregroundProcessId);
+    uint currentThread = GetCurrentThreadId();
+    bool attachedForeground = foregroundThread != 0 && foregroundThread != currentThread &&
+      AttachThreadInput(currentThread, foregroundThread, true);
+    bool attachedTarget = targetThread != 0 && targetThread != currentThread &&
+      AttachThreadInput(currentThread, targetThread, true);
+    try {
+      BringWindowToTop(window);
+      bool activated = SetForegroundWindow(window);
+      SetActiveWindow(window);
+      SetFocus(window);
+      return activated || GetForegroundWindow() == window;
+    } finally {
+      if (attachedTarget) AttachThreadInput(currentThread, targetThread, false);
+      if (attachedForeground) AttachThreadInput(currentThread, foregroundThread, false);
+    }
+  }
+}
+'@ -ErrorAction Stop
+$windowHandle = ${windowHandleExpression}
+if (-not [WorkspaceBuddyWindowActivation]::IsWindow($windowHandle)) {
+  throw 'The selected window is no longer open.'
+}
+$actualProcessId = 0
+[void][WorkspaceBuddyWindowActivation]::GetWindowThreadProcessId($windowHandle, [ref]$actualProcessId)
+if ($actualProcessId -ne ${processId}) {
+  throw 'The selected window is no longer owned by that application.'
+}
+$window = [System.Windows.Automation.AutomationElement]::FromHandle($windowHandle)
+if ($null -eq $window) { throw 'Windows accessibility could not access the selected window.' }
+$activated = [WorkspaceBuddyWindowActivation]::Activate($windowHandle)
+$message = 'Window activated.'
+${tabIndex === undefined ? '' : `
+$tabCondition = [System.Windows.Automation.PropertyCondition]::new(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::TabItem
+)
+$tabs = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCondition)
+$tab = $null
+$requestedTabTitle = [System.Text.Encoding]::UTF8.GetString(
+  [Convert]::FromBase64String('${expectedTabTitle ?? ''}')
+)
+if (${tabIndex} -lt $tabs.Count) {
+  $indexedTitle = [regex]::Replace([string]$tabs[${tabIndex}].Current.Name, '\\s+', ' ').Trim()
+  if ($indexedTitle -ceq $requestedTabTitle) { $tab = $tabs[${tabIndex}] }
+}
+if ($null -eq $tab) {
+  $matchingTabs = @(
+    for ($index = 0; $index -lt $tabs.Count; $index++) {
+      $currentTitle = [regex]::Replace([string]$tabs[$index].Current.Name, '\\s+', ' ').Trim()
+      if ($currentTitle -ceq $requestedTabTitle) { $tabs[$index] }
+    }
+  )
+  if ($matchingTabs.Count -eq 1) {
+    $tab = $matchingTabs[0]
+  } elseif ($matchingTabs.Count -gt 1) {
+    throw 'Several tabs have the same title, and the original tab position changed.'
+  } else {
+    throw 'The requested tab is no longer available in this window.'
+  }
+}
+$selected = $false
+try {
+  $pattern = $null
+  if ($tab.TryGetCurrentPattern(
+    [System.Windows.Automation.SelectionItemPattern]::Pattern,
+    [ref]$pattern
+  )) {
+    ([System.Windows.Automation.SelectionItemPattern]$pattern).Select()
+    $selected = $true
+  }
+} catch {}
+if (-not $selected) {
+  try {
+    $pattern = $null
+    if ($tab.TryGetCurrentPattern(
+      [System.Windows.Automation.InvokePattern]::Pattern,
+      [ref]$pattern
+    )) {
+      ([System.Windows.Automation.InvokePattern]$pattern).Invoke()
+      $selected = $true
+    }
+  } catch {}
+}
+if (-not $selected) { throw 'Windows accessibility cannot activate that tab.' }
+Start-Sleep -Milliseconds 150
+if (-not [bool]$tab.GetCurrentPropertyValue(
+  [System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty
+)) {
+  throw 'Windows did not select the requested tab.'
+}
+try { $tab.SetFocus() } catch {}
+$activated = [WorkspaceBuddyWindowActivation]::Activate($windowHandle)
+$message = 'Tab activated.'
+`}
+if (-not $activated) { throw 'Windows did not allow the selected window to be brought to the foreground.' }
+if ([WorkspaceBuddyWindowActivation]::GetForegroundWindow() -ne $windowHandle) {
+  throw 'Windows did not bring the selected window to the foreground.'
+}
+[PSCustomObject]@{ Success = $true; Message = $message } | ConvertTo-Json -Compress
+`
+
+  try {
+    const { stdout } = await execFileAsync('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      script,
+    ], { windowsHide: true, timeout: 10_000, maxBuffer: 1024 * 1024 })
+    const result = JSON.parse(stdout.trim()) as { Success?: unknown; Message?: unknown }
+    if (result.Success !== true || typeof result.Message !== 'string') {
+      throw new Error('Windows could not activate the selected application.')
+    }
+    return { success: true, message: result.Message }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error)
+    throw new Error(`Unable to activate the selected window: ${detail}`)
+  }
+}
+
 type PowerShellWindow = {
   Name?: unknown
   ProcessName?: unknown

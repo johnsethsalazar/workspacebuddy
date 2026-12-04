@@ -49,6 +49,9 @@ interface OpenApplicationTabDetails {
   windowTitle: string
   tabTitles: string[]
   error: string | null
+  processId: number | null
+  windowHandle: string | null
+  applicationId: number | null
 }
 
 interface FavoriteItem {
@@ -571,6 +574,8 @@ export default function App() {
   const [openAppsLoading, setOpenAppsLoading] = useState(false)
   const [openApplicationTabDetails, setOpenApplicationTabDetails] =
     useState<OpenApplicationTabDetails | null>(null)
+  const [openApplicationTabSearch, setOpenApplicationTabSearch] = useState('')
+  const [openApplicationActivationPending, setOpenApplicationActivationPending] = useState(false)
   const [workspaceForm, setWorkspaceForm] = useState<WorkspaceInput>({
     name: '',
     description: '',
@@ -1286,6 +1291,114 @@ export default function App() {
     }
   }
 
+  function showOpenApplicationTabDetails(application: OpenApplication) {
+    setOpenApplicationTabSearch('')
+    setOpenApplicationTabDetails({
+      applicationName: application.name,
+      windowTitle: application.windowTitle,
+      tabTitles: application.tabTitles,
+      error: application.tabCaptureError,
+      processId: application.processId,
+      windowHandle: application.windowHandle,
+      applicationId: null,
+    })
+  }
+
+  function findOpenApplicationForWorkspaceResource(
+    resource: WorkspaceResourceInput,
+    application: ApplicationRecord | undefined,
+  ): OpenApplication | undefined {
+    if (!application) return undefined
+    const candidates = openApplications.filter((candidate) =>
+      application.uri
+        ? candidate.uri?.toLowerCase() === application.uri.toLowerCase()
+        : Boolean(application.executablePath) &&
+          candidate.executablePath.toLowerCase() === application.executablePath?.toLowerCase(),
+    )
+    if (resource.capturedWindowId) {
+      const capturedWindow = candidates.find((candidate) =>
+        getOpenApplicationIdentity(candidate) === resource.capturedWindowId,
+      )
+      if (capturedWindow) return capturedWindow
+    }
+    const capturedWindowTitle = resource.capturedWindowTitle?.toLowerCase()
+    if (capturedWindowTitle) {
+      const titleMatch = candidates.find((candidate) =>
+        candidate.windowTitle.toLowerCase() === capturedWindowTitle,
+      )
+      if (titleMatch) return titleMatch
+    }
+    return candidates[0]
+  }
+
+  function showWorkspaceResourceTabDetails(
+    resource: WorkspaceResourceInput,
+    application: ApplicationRecord | undefined,
+  ) {
+    const liveWindow = findOpenApplicationForWorkspaceResource(resource, application)
+    if (liveWindow) {
+      showOpenApplicationTabDetails(liveWindow)
+      return
+    }
+    setOpenApplicationTabSearch('')
+    setOpenApplicationTabDetails({
+      applicationName: resource.name,
+      windowTitle: resource.capturedWindowTitle ?? 'Saved workspace window',
+      tabTitles: resource.capturedTabTitles ?? [],
+      error: resource.capturedTabCaptureError ?? null,
+      processId: null,
+      windowHandle: null,
+      applicationId: application?.id ?? null,
+    })
+  }
+
+  async function openWorkspaceApplication(
+    resource: WorkspaceResourceInput,
+    application: ApplicationRecord,
+  ) {
+    const liveWindow = findOpenApplicationForWorkspaceResource(resource, application)
+    if (liveWindow) {
+      await activateOpenApplication(liveWindow)
+      return
+    }
+    await launchApplication(application)
+  }
+
+  async function openTabDetailsWindow() {
+    if (!openApplicationTabDetails) return
+    if (tabDetailsWindowTarget) {
+      await activateOpenApplication(tabDetailsWindowTarget)
+      return
+    }
+    const application = applications.find((item) => item.id === openApplicationTabDetails.applicationId)
+    if (application) await launchApplication(application)
+  }
+
+  async function activateOpenApplication(
+    application: Pick<OpenApplication, 'processId' | 'windowHandle' | 'name'>,
+    tabIndex?: number,
+    tabTitle?: string,
+  ) {
+    try {
+      setOpenApplicationActivationPending(true)
+      const result = await window.workspaceBuddy.openApps.activate({
+        processId: application.processId,
+        windowHandle: application.windowHandle,
+        tabIndex,
+        tabTitle,
+      })
+      if (!result.success) {
+        setToast(result.message)
+        return
+      }
+      setToast(`${application.name}: ${result.message}`)
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : `Unable to activate ${application.name}`)
+    } finally {
+      setOpenApplicationActivationPending(false)
+    }
+  }
+
   async function saveOpenApplicationsAsWorkspace() {
     if (openApplications.length === 0) {
       setToast('No open applications found')
@@ -1423,6 +1536,18 @@ export default function App() {
       .toLowerCase()
       .includes(workspaceItemQuery),
   )
+  const visibleCapturedTabs = openApplicationTabDetails?.tabTitles
+    .map((title, index) => ({ title, index }))
+    .filter(({ title }) => title.toLowerCase().includes(openApplicationTabSearch.trim().toLowerCase())) ?? []
+  const tabDetailsWindowTarget = openApplicationTabDetails?.processId !== null &&
+    openApplicationTabDetails?.windowHandle !== null &&
+    openApplicationTabDetails
+    ? {
+      processId: openApplicationTabDetails.processId,
+      windowHandle: openApplicationTabDetails.windowHandle,
+      name: openApplicationTabDetails.applicationName,
+    }
+    : null
 
   return (
     <div className="app-shell">
@@ -1989,33 +2114,42 @@ export default function App() {
             ) : (
               <div className="open-apps-grid">
                 {dashboardOpenApplicationResults.map((application) => (
-                  <button
+                  <article
                     className="open-app-card content-card"
                     key={`${application.processId}-${application.windowHandle}`}
-                    type="button"
-                    onClick={() => setOpenApplicationTabDetails({
-                      applicationName: application.name,
-                      windowTitle: application.windowTitle,
-                      tabTitles: application.tabTitles,
-                      error: application.tabCaptureError,
-                    })}
-                    aria-label={`View ${application.name} window and tab details`}
                   >
-                    <div className="open-app-icon">
-                      {application.iconDataUrl
-                        ? <img src={application.iconDataUrl} alt="" />
-                        : <AppWindow size={18} />}
-                    </div>
-                    <div>
-                      <h3>{application.name}</h3>
-                      <p title={application.windowTitle}>{application.windowTitle}</p>
-                      <small className="open-app-tab-count">
-                        {application.tabTitles.length > 0
-                          ? `${application.tabTitles.length} accessible tab${application.tabTitles.length === 1 ? '' : 's'}`
-                          : 'View window details'}
-                      </small>
-                    </div>
-                  </button>
+                    <button
+                      className="open-app-card-activate"
+                      type="button"
+                      onClick={() => void activateOpenApplication(application)}
+                      aria-label={`Activate ${application.name} window: ${application.windowTitle}`}
+                    >
+                      <span className="open-app-icon">
+                        {application.iconDataUrl
+                          ? <img src={application.iconDataUrl} alt="" />
+                          : <AppWindow size={18} />}
+                      </span>
+                      <span className="open-app-card-copy">
+                        <strong>{application.name}</strong>
+                        <small title={application.windowTitle}>{application.windowTitle}</small>
+                        <small className="open-app-tab-count">
+                          {application.tabTitles.length > 0
+                            ? `${application.tabTitles.length} accessible tab${application.tabTitles.length === 1 ? '' : 's'}`
+                            : 'No accessible tabs'}
+                        </small>
+                      </span>
+                      <ExternalLink size={14} className="open-app-activate-icon" />
+                    </button>
+                    <button
+                      className="open-app-details-button"
+                      type="button"
+                      onClick={() => showOpenApplicationTabDetails(application)}
+                      aria-label={`View ${application.name} window and tab details`}
+                      title="View tab details"
+                    >
+                      <List size={15} />
+                    </button>
+                  </article>
                 ))}
               </div>
             )}
@@ -2402,16 +2536,21 @@ export default function App() {
                             </span>
                           </button>
                           <button
+                            className="workspace-open-app-link"
+                            type="button"
+                            disabled={openApplicationActivationPending || openAppsLoading}
+                            title={`Open ${application.name} window`}
+                            aria-label={`Open ${application.name} window`}
+                            onClick={() => void activateOpenApplication(application)}
+                          >
+                            <ExternalLink size={14} />
+                          </button>
+                          <button
                             className="workspace-open-app-details"
                             type="button"
                             title={`View window and tab details for ${application.name}`}
                             aria-label={`View window and tab details for ${application.name}`}
-                            onClick={() => setOpenApplicationTabDetails({
-                              applicationName: application.name,
-                              windowTitle: application.windowTitle,
-                              tabTitles: application.tabTitles,
-                              error: application.tabCaptureError,
-                            })}
+                            onClick={() => showOpenApplicationTabDetails(application)}
                           >
                             <List size={15} />
                           </button>
@@ -2477,6 +2616,7 @@ export default function App() {
                     const application = resource.applicationId
                       ? applications.find((item) => item.id === resource.applicationId)
                       : undefined
+                    const liveOpenApplication = findOpenApplicationForWorkspaceResource(resource, application)
                     const ResourceIcon = resource.kind === 'application'
                       ? AppWindow
                       : resource.kind === 'website'
@@ -2536,21 +2676,18 @@ export default function App() {
                           <small>
                             {resource.capturedWindowTitle ?? application?.category ?? resource.pathOrUrl ?? resource.kind}
                           </small>
-                          {resource.capturedWindowId && (
+                          {(resource.capturedWindowId || liveOpenApplication) && (
                             <button
                               className="resource-captured-details-button"
                               type="button"
-                              onClick={() => setOpenApplicationTabDetails({
-                                applicationName: resource.name,
-                                windowTitle: resource.capturedWindowTitle ?? 'Captured window',
-                                tabTitles: resource.capturedTabTitles ?? [],
-                                error: resource.capturedTabCaptureError ?? null,
-                              })}
+                              onClick={() => showWorkspaceResourceTabDetails(resource, application)}
                             >
                               <List size={12} />
-                              {(resource.capturedTabTitles?.length ?? 0) > 0
-                                ? `View ${resource.capturedTabTitles?.length} captured tabs`
-                                : 'Captured window details'}
+                              {liveOpenApplication
+                                ? `View ${liveOpenApplication.tabTitles.length} open tabs`
+                                : (resource.capturedTabTitles?.length ?? 0) > 0
+                                  ? `View ${resource.capturedTabTitles?.length} captured tabs`
+                                  : 'Captured window details'}
                             </button>
                           )}
                         </div>
@@ -2564,6 +2701,25 @@ export default function App() {
                           />
                         </label>
                         <div className="resource-order-actions">
+                          {application && (
+                            <button
+                              className="icon-button resource-open-link"
+                              type="button"
+                              title={liveOpenApplication
+                                ? `Open ${resource.name} window`
+                                : `Launch ${resource.name}`}
+                              aria-label={liveOpenApplication
+                                ? `Open ${resource.name} window`
+                                : `Launch ${resource.name}`}
+                              disabled={openAppsLoading || openApplicationActivationPending || (
+                                !liveOpenApplication &&
+                                !application.isAvailable
+                              )}
+                              onClick={() => void openWorkspaceApplication(resource, application)}
+                            >
+                              <ExternalLink size={14} />
+                            </button>
+                          )}
                           <button className="icon-button" type="button" title="Move up" aria-label={`Move ${resource.name} up`} disabled={index === 0} onClick={() => moveWorkspaceResource(index, -1)}>↑</button>
                           <button className="icon-button" type="button" title="Move down" aria-label={`Move ${resource.name} down`} disabled={index === workspaceResources.length - 1} onClick={() => moveWorkspaceResource(index, 1)}>↓</button>
                           <button className="icon-button" type="button" title="Remove" aria-label={`Remove ${resource.name}`} onClick={() => removeWorkspaceResource(index)}><X size={14} /></button>
@@ -2708,35 +2864,90 @@ export default function App() {
                 <p className="eyebrow">{openApplicationTabDetails.applicationName}</p>
                 <h2 id="tab-details-title">Window and tab details</h2>
                 <p className="tab-details-window-title">{openApplicationTabDetails.windowTitle}</p>
+                <small className="tab-details-count">
+                  {openApplicationTabDetails.tabTitles.length} accessible tab
+                  {openApplicationTabDetails.tabTitles.length === 1 ? '' : 's'}
+                </small>
               </div>
-              <button
-                className="icon-button"
-                type="button"
-                aria-label="Close tab details"
-                onClick={() => setOpenApplicationTabDetails(null)}
-              >
-                <X size={15} />
-              </button>
+              <div className="tab-details-header-actions">
+                {(tabDetailsWindowTarget || openApplicationTabDetails.applicationId !== null) && (
+                  <button
+                    className="secondary-button tab-details-open-window"
+                    type="button"
+                    disabled={openApplicationActivationPending}
+                    onClick={() => void openTabDetailsWindow()}
+                  >
+                    <ExternalLink size={13} />
+                    {tabDetailsWindowTarget ? 'Open window' : 'Open app'}
+                  </button>
+                )}
+                <button
+                  className="icon-button"
+                  type="button"
+                  aria-label="Close tab details"
+                  onClick={() => setOpenApplicationTabDetails(null)}
+                >
+                  <X size={15} />
+                </button>
+              </div>
             </div>
             <p className="tab-details-limitation">
-              Tab titles are read from Windows accessibility when an app exposes them. Windows does not
-              provide the URL or folder path for every tab, so these details are informational and
-              individual tabs cannot be reliably restored.
+              {openApplicationTabDetails.processId !== null
+                ? 'Select a tab title to bring its window forward and switch tabs. Windows may not expose every app’s tabs or provide their URLs and folder paths.'
+                : 'These titles were captured from a previous session. Open the app to continue; titles alone cannot reopen individual tabs.'}
             </p>
-            {openApplicationTabDetails.error ? (
-              <p className="tab-details-empty" role="alert">
-                Tab details could not be read: {openApplicationTabDetails.error}
+            {openApplicationTabDetails.error && (
+              <p className="tab-details-error" role="status">
+                Some tab details could not be read: {openApplicationTabDetails.error}
               </p>
-            ) : openApplicationTabDetails.tabTitles.length > 0 ? (
-              <ol className="tab-details-list">
-                {openApplicationTabDetails.tabTitles.map((title, index) => (
-                  <li key={`${index}-${title}`}>{title}</li>
-                ))}
-              </ol>
-            ) : (
+            )}
+            {openApplicationTabDetails.tabTitles.length > 0 && (
+              <>
+                <label className="tab-details-search">
+                  <Search size={14} aria-hidden="true" />
+                  <input
+                    value={openApplicationTabSearch}
+                    onChange={(event) => setOpenApplicationTabSearch(event.target.value)}
+                    placeholder="Filter tabs by title"
+                    aria-label="Filter tabs by title"
+                  />
+                </label>
+                <p className="tab-details-results-count">
+                  {visibleCapturedTabs.length === openApplicationTabDetails.tabTitles.length
+                    ? `${visibleCapturedTabs.length} tabs`
+                    : `${visibleCapturedTabs.length} of ${openApplicationTabDetails.tabTitles.length} tabs`}
+                </p>
+                {visibleCapturedTabs.length > 0 ? (
+                  <ul className="tab-details-list">
+                    {visibleCapturedTabs.map(({ title, index }) => (
+                      <li key={`${index}-${title}`}>
+                        {tabDetailsWindowTarget ? (
+                          <button
+                            className="tab-details-open-button"
+                            type="button"
+                            disabled={openApplicationActivationPending}
+                            onClick={() => void activateOpenApplication(tabDetailsWindowTarget, index, title)}
+                            title={`Switch to ${title}`}
+                          >
+                            <span>{title}</span>
+                            <ExternalLink size={14} aria-hidden="true" />
+                          </button>
+                        ) : (
+                          <span className="tab-details-saved-title">{title}</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="tab-details-empty">No tab titles match “{openApplicationTabSearch}”.</p>
+                )}
+              </>
+            )}
+            {openApplicationTabDetails.tabTitles.length === 0 && (
               <p className="tab-details-empty">
-                No tab items were exposed for this window. The app may not have tabs, or it may not
-                expose them through Windows accessibility.
+                {openApplicationTabDetails.error
+                  ? 'No tab titles were available for this window.'
+                  : 'This window does not expose any tabs through Windows accessibility.'}
               </p>
             )}
             <div className="dialog-actions">

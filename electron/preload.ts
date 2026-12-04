@@ -78,6 +78,8 @@ export interface ElectronApi {
   }
   openApps: {
     list: () => Promise<OpenApplication[]>
+    activate: (input: { processId: number; windowHandle: string; tabIndex?: number; tabTitle?: string }) =>
+      Promise<{ success: boolean; message: string }>
     saveWorkspace: (name: string, applications: OpenApplication[]) => Promise<WorkspaceRecord>
   }
 }
@@ -356,6 +358,7 @@ const api: ElectronApi = {
   },
   openApps: {
     list: () => ipcRenderer.invoke('open-apps:list'),
+    activate: (input) => ipcRenderer.invoke('open-apps:activate', input),
     saveWorkspace: (name, applications) =>
       ipcRenderer.invoke('open-apps:save-workspace', { name, applications }),
   },

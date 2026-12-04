@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { captureOpenApplications, normalizeOpenApplications } from './open-app-snapshot'
+import {
+  activateOpenApplication,
+  captureOpenApplications,
+  normalizeOpenApplications,
+} from './open-app-snapshot'
 
 describe('open application snapshot normalization', () => {
+  it('rejects invalid activation targets before invoking Windows APIs', async () => {
+    await expect(activateOpenApplication(0, '256')).rejects.toThrow('Invalid application process ID')
+    await expect(activateOpenApplication(401, 'not-a-window')).rejects.toThrow('Invalid application window handle')
+    await expect(activateOpenApplication(401, '256', -1)).rejects.toThrow('Invalid application tab index')
+    await expect(activateOpenApplication(401, '256', 0)).rejects.toThrow('A tab title is required')
+    await expect(activateOpenApplication(401, '256', 0, ' \t ')).rejects.toThrow('Invalid application tab title')
+  })
+
   it('preserves valid packaged-app launch targets without using the host executable', () => {
     const [application] = normalizeOpenApplications([{
       Name: 'Settings',

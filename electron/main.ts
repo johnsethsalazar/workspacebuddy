@@ -11,7 +11,7 @@ import {
   parseLaunchArguments,
   validateBackupSnapshot,
 } from './validation'
-import { captureOpenApplications } from './open-app-snapshot'
+import { activateOpenApplication, captureOpenApplications } from './open-app-snapshot'
 
 let mainWindow: BrowserWindow | null = null
 let database: DatabaseService | null = null
@@ -601,6 +601,33 @@ app.whenReady().then(() => {
   ipcMain.handle('open-apps:list', async (event) => {
     if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
     return captureOpenApplications()
+  })
+
+  ipcMain.handle('open-apps:activate', async (event, payload: unknown) => {
+    if (!isValidDashboardRequest(event)) throw new Error('Invalid IPC sender')
+    if (!payload || typeof payload !== 'object') throw new Error('Invalid window activation request')
+    const value = payload as {
+      processId?: unknown
+      windowHandle?: unknown
+      tabIndex?: unknown
+      tabTitle?: unknown
+    }
+    if (typeof value.processId !== 'number' ||
+      !Number.isSafeInteger(value.processId) || value.processId < 1 ||
+      typeof value.windowHandle !== 'string' ||
+      (value.tabIndex !== undefined &&
+        (typeof value.tabIndex !== 'number' || !Number.isInteger(value.tabIndex) || value.tabIndex < 0)) ||
+      (value.tabTitle !== undefined &&
+        (typeof value.tabTitle !== 'string' || value.tabTitle.length > 4096)) ||
+      (value.tabIndex !== undefined && value.tabTitle === undefined)) {
+      throw new Error('Invalid window activation request')
+    }
+    return activateOpenApplication(
+      value.processId,
+      value.windowHandle,
+      value.tabIndex,
+      value.tabTitle,
+    )
   })
 
   ipcMain.handle('open-apps:save-workspace', async (event, payload: unknown) => {
